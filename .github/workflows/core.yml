@@ -14,6 +14,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
       - run: rustup update stable --no-self-update
       - run: cargo +stable test --locked --offline --all-targets
       - run: cargo +stable build --locked --offline --release
@@ -51,6 +54,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
       - name: Verify third-party source dependency round trip
         shell: bash
         run: |
