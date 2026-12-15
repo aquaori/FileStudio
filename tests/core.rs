@@ -87,3 +87,14 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     tabs.add(&t.p("sub")).unwrap();tabs.current_mut().pinned=true;assert!(tabs.close(1,false).is_err());tabs.close(1,true).unwrap();assert!(tabs.restore());assert!(tabs.current().pinned);
 }
 #[test] fn volume_and_locations_query(){assert!(!file_studio::platform::volumes().unwrap().is_empty());let _=file_studio::platform::locations();}
+
+#[test]fn task_revalidation_and_undo(){
+    use file_studio::tasks::*;
+    let t=Temp::new();fs::write(t.p("a"),b"original").unwrap();
+    let stale=Plan::existing(Action::Move,t.p("a"),Some(t.p("b"))).unwrap();
+    fs::write(t.p("a"),b"changed and longer").unwrap();assert!(run(stale).result.is_err());assert!(!t.p("b").exists());
+    let r=run(Plan::existing(Action::Move,t.p("a"),Some(t.p("b"))).unwrap());
+    assert!(r.result.is_ok());assert!(r.reversible);let p=r.undo_plan().unwrap();assert!(run(p).result.is_ok());assert!(t.p("a").exists());
+    let r=run(Plan::create(t.p("empty"),false));assert!(r.reversible);fs::write(t.p("empty"),b"new data").unwrap();assert!(r.undo_plan().is_err());
+    let cancel=Cancel::default();cancel.cancel();assert_eq!(run_batch(vec![Plan::create(t.p("never"),false)],&cancel,|_,_|panic!()),0);assert!(!t.p("never").exists());
+}

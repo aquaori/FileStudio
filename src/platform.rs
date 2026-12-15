@@ -32,8 +32,13 @@ mod win {
         fn SHGetKnownFolderPath(id:*const Guid,flags:u32,token:Raw,path:*mut *mut u16)->i32;
         fn DragQueryFileW(h:Raw,index:u32,out:*mut u16,n:u32)->u32;
     }
+    #[repr(C)]
+    struct ByHandle { attrs:u32,created:[u32;2],accessed:[u32;2],written:[u32;2],volume:u32,size_hi:u32,size_lo:u32,links:u32,index_hi:u32,index_lo:u32 }
     #[link(name="kernel32")]
     extern "system" {
+        fn CreateFileW(path:*const u16,access:u32,share:u32,security:Raw,disposition:u32,flags:u32,template:Raw)->Raw;
+        fn GetFileInformationByHandle(h:Raw,info:*mut ByHandle)->i32;
+        fn CloseHandle(h:Raw)->i32;
         fn GetLogicalDrives()->u32;
         fn GetDriveTypeW(root:*const u16)->u32;
         fn GetDiskFreeSpaceExW(root:*const u16,available:*mut u64,total:*mut u64,free:*mut u64)->i32;
@@ -51,6 +56,7 @@ mod win {
         fn SetClipboardData(format:u32,handle:Raw)->Raw;
         fn GetClipboardData(format:u32)->Raw;
         fn RegisterClipboardFormatW(name:*const u16)->u32;
+        fn GetClipboardSequenceNumber()->u32;
     }
     fn wide(p:&OsStr)->Vec<u16>{p.encode_wide().chain(Some(0)).collect()}
     fn hr(h:i32)->io::Result<()> {if h<0{Err(io::Error::other(format!("Windows Shell HRESULT 0x{:08x}",h as u32)))}else{Ok(())}}
@@ -103,6 +109,15 @@ mod win {
         }
         match std::fs::symlink_metadata(path){Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),_=>Err(io::Error::other("recycling not confirmed; source remains or could not be checked"))}
     }
+    pub fn identity(path:&Path)->io::Result<(u64,u64)>{
+        let w=wide(path.as_os_str());
+        let h=unsafe{CreateFileW(w.as_ptr(),0x80,7,ptr::null_mut(),3,0x02000000|0x00200000,ptr::null_mut())};
+        if h as isize == -1{return Err(io::Error::last_os_error());}
+        let mut info:ByHandle=unsafe{std::mem::zeroed()};
+        let success=unsafe{GetFileInformationByHandle(h,&mut info)};
+        let result=if success==0{Err(io::Error::last_os_error())}else if info.attrs&0x400!=0{Err(super::super::unsupported("reparse point identity not eligible for undo"))}else{Ok((info.volume as u64,((info.index_hi as u64)<<32)|info.index_lo as u64))};
+        unsafe{CloseHandle(h);}result
+    }
     pub fn volumes()->io::Result<Vec<Volume>>{
         let mask=unsafe{GetLogicalDrives()};if mask==0{return Err(io::Error::last_os_error());}
         Ok((0..26).filter(|i|mask&(1<<i)!=0).map(|i| {
@@ -146,7 +161,7 @@ mod win {
         if paths.is_empty(){return Err(super::super::invalid("empty clipboard"));}
         // DROPFILES header: pFiles=20, POINT=(0,0), fNC=0, fWide=1.
         let mut data=vec![0u8;20];data[0]=20;data[16]=1;
-        for p in paths{let p=shell_path(&p.canonicalize()?);for c in wide(p.as_os_str()){data.extend_from_slice(&c.to_le_bytes());}}
+        for p in paths{let (p,_)=super::super::source(p)?;let p=shell_path(&p);for c in wide(p.as_os_str()){data.extend_from_slice(&c.to_le_bytes());}}
         data.extend_from_slice(&[0,0]);
         let files=buffer(&data)?;let mode=buffer(&(if cut{2u32}else{1u32}).to_le_bytes())?;let fmt=effect_format()?;
         let _clip=Clip::open(hwnd)?;if unsafe{EmptyClipboard()}==0{return Err(io::Error::last_os_error());}
@@ -168,6 +183,12 @@ mod win {
             paths.push(PathBuf::from(OsString::from_wide(&w[..n as usize])));
         }Ok(paths)
     }
+    pub fn clipboard_sequence()->u32{unsafe{GetClipboardSequenceNumber()}}
+    pub fn clear_clipboard_if_current(hwnd:isize,sequence:u32)->io::Result<bool>{
+        let _clip=Clip::open(hwnd)?;
+        if clipboard_sequence()!=sequence{return Ok(false);}
+        if unsafe{EmptyClipboard()}==0{return Err(io::Error::last_os_error());}Ok(true)
+    }
     pub fn read_clipboard(hwnd:isize)->io::Result<(Vec<PathBuf>,bool)>{
         let _clip=Clip::open(hwnd)?;let h=unsafe{GetClipboardData(15)};
         if h.is_null(){return Err(super::super::unsupported("clipboard has no file list"));}
@@ -185,3 +206,8 @@ pub fn recycle(_: &Path)->io::Result<()>{Err(super::unsupported("system recycle 
 pub fn volumes()->io::Result<Vec<Volume>>{Ok(vec![Volume{root:PathBuf::from("/"),free:None,total:None}])}
 #[cfg(not(windows))]
 pub fn locations()->Vec<Location>{let mut out=Vec::new();if let Some(home)=std::env::var_os("HOME"){let home=PathBuf::from(home);out.push(Location{label:"Home",path:home.clone()});for label in ["Desktop","Downloads","Documents","Pictures","Videos"]{let p=home.join(label);if p.is_dir(){out.push(Location{label,path:p});}}}out}
+
+#[cfg(unix)]
+pub fn identity(path:&Path)->io::Result<(u64,u64)>{use std::os::unix::fs::MetadataExt;let m=std::fs::symlink_metadata(path)?;if m.file_type().is_symlink(){return Err(super::unsupported("symlink identity not eligible"));}Ok((m.dev(),m.ino()))}
+#[cfg(not(any(windows,unix)))]
+pub fn identity(_: &Path)->io::Result<(u64,u64)>{Err(super::unsupported("identity unavailable"))}

@@ -1,17 +1,15 @@
 # File Studio
 
-Early Rust filesystem core, derived from the product's PRD v1.3. This milestone is an engine and command-line verification harness, not a desktop UI. No business plugins, background services, or third-party runtime dependencies.
+Rust filesystem engine and Windows native validation desktop (Alpha). The Win32 shell is a functional verification host, not the final GPUI / Explorer / Finder / Studio visual design. No business plugins or plugin runtime are initialized or linked.
 
+## Build
 ```
-cargo test --locked --offline
+cargo test --locked --offline --all-targets
 cargo build --release --locked --offline
-target/release/file-studio.exe --help
 ```
 
-Commands: list, stat, mkdir, touch, copy, move, rename, open, recycle, delete-permanent. The library additionally provides bounded directory enumeration, sorting/filtering, navigation history and multi-item copy/cut clipboard state.
+On Windows, run `target/release/file-studio-desktop.exe` for the native desktop; `file-studio.exe --help` for the CLI. Use test files only. Name field supplies new file/folder, rename and group names. Native list view is virtualized, with independent directory and mutation workers; tabs, back/forward/up, sorting, filtering, selection, clipboard, file drop-in, basic task progress and history are provided. No outgoing OLE drag/drop or full shell clipboard protocol yet.
 
-Safety scope: no implicit overwrite; copy uses sibling staging and atomic no-replace publication on Windows/Linux; ordinary recycle requests fail safely until the system recycle adapter is implemented. Permanent deletion requires an explicit CLI confirmation; recursive deletion additionally requires an explicit flag. Directory mutation rejects links/reparse points and special files. Same-volume move only; cross-volume move fails rather than automatically copying/deleting source. This early engine copies regular file data, not complete Windows ACLs, ADS, sparse layout or timestamps. Concurrent hostile filesystem changes, crash recovery, case-only renames, UNC/device namespace edge cases and native recycle-bin integration are not yet certified. Do not use for valuable data without backup.
+Safety: no implicit overwrite; staged native file copy; Windows IFileOperation explicitly requests recycling on local fixed disks. No automatic permanent-delete fallback. Cross-volume moves publish and compare the regular data tree before attempting recoverable source recycling. A failure may retain both copies. Non-default streams, ACL, directory metadata, hard-link topology and concurrent external changes are not fully certified. The source is never intentionally permanently deleted by the cross-volume fallback. Permanent deletion requires explicit confirmation; recursive deletion additionally requires explicit consent. Undo only applies to identity-checked same-volume moves and unchanged empty creations (recycling); not to arbitrary copies, cross-volume moves, or deleted items.
 
-CI builds/tests on Windows/Linux and runs a release executable smoke test on Windows. A separate vendor-probe job tests Cargo vendoring and uploads the source dependency bundle; it is not a product dependency.
-
-The desktop UI and all optional plugins are outside this milestone.
+CI runs Windows/Linux library tests, Windows CLI smoke and hidden native-window smoke. Real interactive Windows 11, recycle bin behavior and actual distinct-volume moves must still be validated before production. UI currently English, no full PRD design/setting persistence, split/Miller views, outgoing OLE drag/drop or system association changes. The acceptance ledger records missing work.

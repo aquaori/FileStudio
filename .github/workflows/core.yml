@@ -56,12 +56,26 @@ jobs:
             Write-Host "Windows executable smoke passed"
           } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
           exit 0
+      - name: Windows native window smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/file-studio-desktop.exe).Path
+          $root = Join-Path $env:RUNNER_TEMP "filestudio-gui-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList @("--self-test", ('"' + $root + '"')) -PassThru
+            if (!$p.WaitForExit(45000)) { $p.Kill(); throw "GUI smoke timeout" }
+            if ($p.ExitCode -ne 0 -or !(Test-Path "$root/gui-smoke.txt")) { throw "GUI smoke failed: $($p.ExitCode)" }
+            Write-Host "Native Win32 window and asynchronous create-file smoke passed"
+          } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
       - uses: actions/upload-artifact@v4
         with:
           name: file-studio-core-${{ matrix.os }}
           path: |
             target/release/file-studio.exe
             target/release/file-studio
+            target/release/file-studio-desktop.exe
           if-no-files-found: error
   vendor-probe:
     runs-on: ubuntu-latest
