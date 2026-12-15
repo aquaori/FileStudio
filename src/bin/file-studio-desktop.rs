@@ -39,9 +39,9 @@ mod win{
         fn MoveWindow(h:H,x:i32,y:i32,w:i32,ht:i32,repaint:i32)->i32;fn GetClientRect(h:H,r:*mut Rect)->i32;fn LoadCursorW(h:H,name:*const u16)->H;
         fn SetTimer(h:H,id:W,ms:u32,proc:usize)->W;fn KillTimer(h:H,id:W)->i32;fn GetKeyState(key:i32)->i16;fn SetFocus(h:H)->H;
         fn MessageBoxW(h:H,text:*const u16,title:*const u16,flags:u32)->i32;fn InvalidateRect(h:H,r:*const Rect,erase:i32)->i32;
-        fn EnableWindow(h:H,on:i32)->i32;fn GetFocus()->H;fn GetCursorPos(p:*mut Point)->i32;
+        fn GetFocus()->H;fn GetCursorPos(p:*mut Point)->i32;
         fn CreatePopupMenu()->H;fn AppendMenuW(h:H,flags:u32,id:W,text:*const u16)->i32;fn TrackPopupMenu(h:H,flags:u32,x:i32,y:i32,res:i32,owner:H,rect:*const Rect)->i32;fn DestroyMenu(h:H)->i32;
-        fn IsWindow(h:H)->i32;fn PeekMessageW(m:*mut Msg,h:H,min:u32,max:u32,remove:u32)->i32;fn IsDialogMessageW(h:H,m:*mut Msg)->i32;
+        fn IsWindow(h:H)->i32;fn IsDialogMessageW(h:H,m:*mut Msg)->i32;
         fn SetProcessDPIAware()->i32;
     }
     #[link(name="kernel32")]extern "system"{fn GetModuleHandleW(name:*const u16)->H;}
@@ -97,17 +97,17 @@ mod win{
         fn request(&self,tab:usize,model:Tab,nav:Nav)->u64{let seq=self.latest.fetch_add(1,Ordering::AcqRel)+1;let (m,c)=&*self.pending;*m.lock().unwrap()=Some(BrowseReq{seq,tab,model,nav});c.notify_one();seq}
     }
     enum TaskEvent{Item(usize,Record),Done(usize,usize)}
-    struct Work{plans:Vec<Plan>,cancel:Cancel}
+    struct Work{plans:Vec<Plan>,cancel:Cancel,guard_creation:bool}
     struct Worker{tx:Sender<Work>,rx:Receiver<TaskEvent>}
-    impl Worker{fn new()->Self{let (tx,requests)=mpsc::channel::<Work>();let (events,rx)=mpsc::channel();std::thread::spawn(move||while let Ok(w)=requests.recv(){let total=w.plans.len();let n=core::tasks::run_batch(w.plans,&w.cancel,|n,r|{let _=events.send(TaskEvent::Item(n,r));});if events.send(TaskEvent::Done(n,total)).is_err(){break;}});Self{tx,rx}}}
+    impl Worker{fn new()->Self{let (tx,requests)=mpsc::channel::<Work>();let (events,rx)=mpsc::channel();std::thread::spawn(move||while let Ok(w)=requests.recv(){let total=w.plans.len();let n=core::tasks::run_batch_guarded(w.plans,&w.cancel,w.guard_creation,|n,r|{let _=events.send(TaskEvent::Item(n,r));});if events.send(TaskEvent::Done(n,total)).is_err(){break;}});Self{tx,rx}}}
     struct Controls{tabs:H,address:H,filter:H,name:H,locations:H,list:H,status:H,buttons:Vec<(u16,H)>}
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,self_test:bool,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,
     }
     impl App{
-        fn new(hwnd:H,start:&Path,self_test:bool)->io::Result<Self>{
+        fn new(hwnd:H,start:&Path,_self_test:bool)->io::Result<Self>{
             let mut buttons=Vec::new();for (id,label) in [
                 (BACK,"Back"),(FORWARD,"Forward"),(UP,"Up"),(REFRESH,"Refresh"),(GO,"Go"),(NEWTAB,"+ Tab"),(CLOSETAB,"Close tab"),(RESTORETAB,"Restore tab"),
                 (NEWFILE,"New file"),(NEWDIR,"New folder"),(RENAME,"Rename"),(GROUP,"Group"),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(OPEN,"Open"),(DELETE,"Recycle"),(PERMANENT,"Delete..."),
@@ -127,7 +127,7 @@ mod win{
             let mut location_paths=Vec::new();
             for loc in core::platform::locations(){let label=format!("{}   {}",loc.label,loc.path.display());send(locations,0x180,0,ws(&label).as_ptr() as L);location_paths.push(loc.path);}
             if let Ok(volumes)=core::platform::volumes(){for v in volumes{let label=format!("{}  {}",v.root.display(),format_size(v.free));send(locations,0x180,0,ws(&label).as_ptr() as L);location_paths.push(v.root);}}
-            let mut app=Self{hwnd,c:Controls{tabs,address,filter,name,locations,list,status,buttons},tabs:Tabs::new(start)?,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),self_test};
+            let mut app=Self{hwnd,c:Controls{tabs,address,filter,name,locations,list,status,buttons},tabs:Tabs::new(start)?,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None};
             app.tab_labels();app.layout();app.browse(Nav::Refresh);unsafe{DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,40,0);}
             Ok(app)
         }
@@ -174,7 +174,8 @@ mod win{
         fn start(&mut self,plans:Vec<Plan>)->io::Result<()>{
             self.ready()?;if plans.is_empty(){return Err(io::Error::other("No items selected"));}
             let cancel=Cancel::default();self.task_total=plans.len();self.task_failed=0;self.task_error=None;self.task_succeeded.clear();
-            self.worker.tx.send(Work{plans,cancel:cancel.clone()}).map_err(|_|io::Error::other("Task worker unavailable"))?;
+            let guard_creation=plans.len()>1&&plans.first().is_some_and(|p|p.action==Action::CreateDir);
+            self.worker.tx.send(Work{plans,cancel:cancel.clone(),guard_creation}).map_err(|_|io::Error::other("Task worker unavailable"))?;
             self.cancel=Some(cancel);self.status(&format!("Task: 0 / {}",self.task_total));Ok(())
         }
         fn batch(&self,action:Action,paths:Vec<PathBuf>,dest:Option<&Path>,recursive:bool)->io::Result<Vec<Plan>>{
@@ -229,10 +230,10 @@ mod win{
                 _=>{}
             }Ok(())
         }
-        fn sort_by(&mut self,sort:Sort){self.capture();let t=self.tabs.current_mut();t.state.descending=std::mem::discriminant(&t.state.sort)==std::mem::discriminant(&sort)&&!t.state.descending;t.state.sort=sort;core::sort_entries(Rc::make_mut(&mut self.entries),sort,t.state.descending);self.render();}
+        fn sort_by(&mut self,sort:Sort){self.capture();let t=self.tabs.current_mut();t.state.descending=std::mem::discriminant(&t.state.sort)==std::mem::discriminant(&sort)&&!t.state.descending;t.state.sort=sort;core::sort_entries(Rc::make_mut(&mut self.entries).as_mut_slice(),sort,t.state.descending);self.render();}
         fn poll(&mut self){
             while let Ok(r)=self.browser.rx.try_recv(){if r.seq!=self.seq||r.tab!=self.tabs.active{continue;}self.loading=false;match r.result{
-                Ok((tab,entries,errors))=>{self.tabs.tabs[r.tab]=tab;self.entries=Rc::new(entries);self.loaded=true;set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());set(self.c.filter,OsStr::new(&self.tabs.current().state.filter));self.filter_pending=false;self.tab_labels();self.render();if errors>0{self.status(&format!("{errors} entries could not be read"));}}
+                Ok((tab,entries,errors))=>{self.tabs.tabs[r.tab]=tab;self.entries=Rc::new(entries);self.loaded=true;set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());set(self.c.filter,OsStr::new(&self.tabs.current().state.filter));self.filter_pending=false;self.tab_labels();self.render();if errors>0{self.status(&format!("{errors} entries could not be read"));}if let Some(s)=self.completion_feedback.take(){self.status(&s);}}
                 Err(e)=>{set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());self.error(e);}
             }}
             if self.filter_pending&&self.loaded{self.filter_pending=false;self.capture();self.tabs.current_mut().state.filter=text(self.c.filter).to_string_lossy().into_owned();self.render();}
@@ -248,7 +249,7 @@ mod win{
                         }
                     }
                     let status=format!("Task complete: {n}/{total}, {} failed{}",self.task_failed,self.task_error.as_ref().map(|s|format!(": {s}")).unwrap_or_default());
-                    self.browse(Nav::Refresh);self.status(&status);
+                    self.browse(Nav::Refresh);self.status(&status);self.completion_feedback=Some(status);
                 }
             }}
         }

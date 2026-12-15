@@ -1,6 +1,6 @@
 //! Shared basic operation plans, per-item results, bounded history and conservative undo.
 use crate::{self as core,Kind};
-use std::{collections::VecDeque,ffi::OsString,fs,io,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicBool,Ordering}},time::SystemTime};
+use std::{collections::VecDeque,fs,io,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicBool,Ordering}},time::SystemTime};
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct Stamp { id:(u64,u64),kind:Kind,size:Option<u64>,modified:Option<SystemTime> }
@@ -85,7 +85,17 @@ impl History {
 #[derive(Clone,Default)]pub struct Cancel(Arc<AtomicBool>);
 impl Cancel{pub fn cancel(&self){self.0.store(true,Ordering::Release);}pub fn requested(&self)->bool{self.0.load(Ordering::Acquire)}}
 pub fn run_batch(plans:Vec<Plan>,cancel:&Cancel,mut emit:impl FnMut(usize,Record))->usize{
+    run_batch_guarded(plans,cancel,false,&mut emit)
+}
+/// For group operations, a failed initial creation must prevent all dependent moves.
+pub fn run_batch_guarded(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,mut emit:impl FnMut(usize,Record))->usize{
     let mut completed=0;
-    for p in plans {if cancel.requested(){break;}let r=run(p);completed+=1;emit(completed,r);}
+    for p in plans {
+        if cancel.requested(){break;}
+        let r=run(p);completed+=1;
+        let abort=guard_creation&&completed==1&&(r.action!=Action::CreateDir||r.result.is_err());
+        emit(completed,r);
+        if abort{break;}
+    }
     completed
 }
