@@ -114,7 +114,7 @@ mod win{
                 (NEWFILE,"New file"),(NEWDIR,"New folder"),(RENAME,"Rename"),(GROUP,"Group"),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(OPEN,"Open"),(DELETE,"Recycle"),(PERMANENT,"Delete..."),
                 (PROPS,"Properties"),(PATHCOPY,"Copy path"),(UNDO,"Undo"),(HISTORY,"History"),(HIDDEN,"Hidden"),(RESTORESEL,"Restore selection"),(SORT,"Sort"),(VIEW,"View"),(CANCEL,"Cancel task"),(NEW_WINDOW,"New window"),(SETTINGS,"Settings")
             ]{buttons.push((id,child(hwnd,id,"BUTTON",label,0,0)?));}
-            let tabs=child(hwnd,TAB,"COMBOBOX","",3|0x00200000,0)?;
+            let tabs_control=child(hwnd,TAB,"COMBOBOX","",3|0x00200000,0)?;
             let address=child(hwnd,ADDRESS,"EDIT","",0x80,0x200)?;
             let filter=child(hwnd,FILTER,"EDIT","",0x80,0x200)?;
             let name=child(hwnd,NAME,"EDIT","",0x80,0x200)?;
@@ -131,7 +131,7 @@ mod win{
             let session_path=if self_test{None}else{std::env::var_os("LOCALAPPDATA").map(|p|PathBuf::from(p).join("FileStudio").join("CoreAlpha").join("session.bin"))};
             let persist_session=session_path.as_ref().is_some_and(|p|p.is_file());
             let tabs=if persist_session&&std::env::args_os().nth(1).is_none(){session_path.as_ref().and_then(|p|Tabs::load(p).ok()).unwrap_or(Tabs::new(start)?)}else{Tabs::new(start)?};
-            let mut app=Self{hwnd,c:Controls{tabs,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session};
+            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session};
             app.tab_labels();app.layout();app.browse(Nav::Refresh);unsafe{DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,40,0);}
             Ok(app)
         }
