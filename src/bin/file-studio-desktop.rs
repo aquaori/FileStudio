@@ -21,6 +21,7 @@ mod win{
     const DELETE:u16=126;const PERMANENT:u16=127;const OPEN:u16=128;const PROPS:u16=129;const PATHCOPY:u16=130;
     const GROUP:u16=131;const UNDO:u16=132;const HISTORY:u16=133;const HIDDEN:u16=134;const RESTORESEL:u16=135;
     const SORT:u16=136;const VIEW:u16=137;const CANCEL:u16=138;const NEW_WINDOW:u16=139;
+    const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
     #[repr(C)]struct Point{x:i32,y:i32}
     #[repr(C)]struct Rect{left:i32,top:i32,right:i32,bottom:i32}
     #[repr(C)]struct Msg{hwnd:H,message:u32,wparam:W,lparam:L,time:u32,pt:Point,private:u32}
@@ -104,14 +105,14 @@ mod win{
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,
     }
     impl App{
-        fn new(hwnd:H,start:&Path,_self_test:bool)->io::Result<Self>{
+        fn new(hwnd:H,start:&Path,self_test:bool)->io::Result<Self>{
             let mut buttons=Vec::new();for (id,label) in [
                 (BACK,"Back"),(FORWARD,"Forward"),(UP,"Up"),(REFRESH,"Refresh"),(GO,"Go"),(NEWTAB,"+ Tab"),(CLOSETAB,"Close tab"),(RESTORETAB,"Restore tab"),
                 (NEWFILE,"New file"),(NEWDIR,"New folder"),(RENAME,"Rename"),(GROUP,"Group"),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(OPEN,"Open"),(DELETE,"Recycle"),(PERMANENT,"Delete..."),
-                (PROPS,"Properties"),(PATHCOPY,"Copy path"),(UNDO,"Undo"),(HISTORY,"History"),(HIDDEN,"Hidden"),(RESTORESEL,"Restore selection"),(SORT,"Sort"),(VIEW,"View"),(CANCEL,"Cancel task"),(NEW_WINDOW,"New window")
+                (PROPS,"Properties"),(PATHCOPY,"Copy path"),(UNDO,"Undo"),(HISTORY,"History"),(HIDDEN,"Hidden"),(RESTORESEL,"Restore selection"),(SORT,"Sort"),(VIEW,"View"),(CANCEL,"Cancel task"),(NEW_WINDOW,"New window"),(SETTINGS,"Settings")
             ]{buttons.push((id,child(hwnd,id,"BUTTON",label,0,0)?));}
             let tabs=child(hwnd,TAB,"COMBOBOX","",3|0x00200000,0)?;
             let address=child(hwnd,ADDRESS,"EDIT","",0x80,0x200)?;
@@ -127,7 +128,10 @@ mod win{
             let mut location_paths=Vec::new();
             for loc in core::platform::locations(){let label=format!("{}   {}",loc.label,loc.path.display());send(locations,0x180,0,ws(&label).as_ptr() as L);location_paths.push(loc.path);}
             if let Ok(volumes)=core::platform::volumes(){for v in volumes{let label=format!("{}  {}",v.root.display(),format_size(v.free));send(locations,0x180,0,ws(&label).as_ptr() as L);location_paths.push(v.root);}}
-            let mut app=Self{hwnd,c:Controls{tabs,address,filter,name,locations,list,status,buttons},tabs:Tabs::new(start)?,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None};
+            let session_path=if self_test{None}else{std::env::var_os("LOCALAPPDATA").map(|p|PathBuf::from(p).join("FileStudio").join("CoreAlpha").join("session.bin"))};
+            let persist_session=session_path.as_ref().is_some_and(|p|p.is_file());
+            let tabs=if persist_session&&std::env::args_os().nth(1).is_none(){session_path.as_ref().and_then(|p|Tabs::load(p).ok()).unwrap_or(Tabs::new(start)?)}else{Tabs::new(start)?};
+            let mut app=Self{hwnd,c:Controls{tabs,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session};
             app.tab_labels();app.layout();app.browse(Nav::Refresh);unsafe{DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,40,0);}
             Ok(app)
         }
@@ -142,7 +146,7 @@ mod win{
             place(self.c.address,pad,50,width-290,29);place(self.button(GO),width-273,50,50,29);place(self.c.filter,width-215,50,205,29);
             place(self.c.name,pad,89,width-20,28);
             x=pad;let mut y=127;
-            for (id,ww) in [(NEWFILE,78),(NEWDIR,87),(RENAME,71),(GROUP,64),(COPY,56),(CUT,54),(PASTE,61),(OPEN,59),(DELETE,72),(PERMANENT,76),(PROPS,84),(PATHCOPY,82),(UNDO,56),(HISTORY,66),(HIDDEN,68),(RESTORESEL,122),(SORT,57),(VIEW,57),(CANCEL,93)]{
+            for (id,ww) in [(NEWFILE,78),(NEWDIR,87),(RENAME,71),(GROUP,64),(COPY,56),(CUT,54),(PASTE,61),(OPEN,59),(DELETE,72),(PERMANENT,76),(PROPS,84),(PATHCOPY,82),(UNDO,56),(HISTORY,66),(HIDDEN,68),(RESTORESEL,122),(SORT,57),(VIEW,57),(CANCEL,93),(SETTINGS,75)]{
                 if x+ww>width-pad{x=pad;y+=33;}place(self.button(id),x,y,ww,28);x+=ww+5;
             }
             let top=y+40;place(self.c.locations,pad,top,left-10,height-top-43);
@@ -151,7 +155,7 @@ mod win{
         }
         fn tab_labels(&self){
             send(self.c.tabs,0x14b,0,0);
-            for (i,t) in self.tabs.tabs.iter().enumerate(){let label=t.title.clone().unwrap_or_else(||core::platform::shell_path(t.nav.current()).into_os_string());let s=format!("{}  {}",i+1,label.to_string_lossy());send(self.c.tabs,0x143,0,ws(&s).as_ptr() as L);}
+            for (i,t) in self.tabs.tabs.iter().enumerate(){let label=t.title.clone().unwrap_or_else(||core::platform::shell_path(t.nav.current()).into_os_string());let s=format!("{}{}  {}",if t.pinned{"[Pinned] "}else{""},i+1,label.to_string_lossy());send(self.c.tabs,0x143,0,ws(&s).as_ptr() as L);}
             send(self.c.tabs,0x14e,self.tabs.active,0);
         }
         fn capture(&mut self){if !self.loaded{return;}let paths=selected_indices(self.c.list).into_iter().filter_map(row_at).map(|e|e.path).collect::<Vec<_>>();let tab=self.tabs.current_mut();tab.selection.set(paths);tab.state.scroll=send(self.c.list,LVM+39,0,0).max(0) as usize;}
@@ -226,6 +230,26 @@ mod win{
                 SORT=>{let s=self.tabs.current().state.sort;self.sort_by(match s{Sort::Name=>Sort::Size,Sort::Size=>Sort::Modified,Sort::Modified=>Sort::Kind,Sort::Kind=>Sort::Name});}
                 VIEW=>{self.capture();let t=self.tabs.current_mut();t.state.view=if t.state.view==View::Details{View::List}else{View::Details};send(self.c.list,LVM+142,if t.state.view==View::List{3}else{1},0);self.render();}
                 CANCEL=>{if let Some(c)=&self.cancel{c.cancel();self.status("Cancelling after current item...");}}
+                SETTINGS=>{
+                    let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
+                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension")]{
+                        unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
+                    }
+                    let mut p=Point{x:0,y:0};unsafe{GetCursorPos(&mut p);}
+                    let id=unsafe{TrackPopupMenu(menu,0x100|2,p.x,p.y,0,self.hwnd,ptr::null())} as u16;unsafe{DestroyMenu(menu);}
+                    if id!=0{self.command(id)?;}
+                }
+                SAVE_SESSION=>{self.capture();let p=self.session_path.as_ref().ok_or_else(||io::Error::other("Settings path unavailable"))?;self.tabs.save(p)?;self.persist_session=true;self.status("Session saved locally; restore on next startup enabled");}
+                RESTORE_SESSION=>{if self.cancel.is_some(){return Err(io::Error::other("Finish task before restoring session"));}
+                    let p=self.session_path.as_ref().ok_or_else(||io::Error::other("Settings path unavailable"))?;let tabs=Tabs::load(p)?;self.tabs=tabs;self.loaded=false;self.tab_labels();self.browse(Nav::Refresh);}
+                CLEAR_SESSION=>{if let Some(p)=&self.session_path{match std::fs::remove_file(p){Ok(())=>(),Err(e) if e.kind()==io::ErrorKind::NotFound=>(),Err(e)=>return Err(e)}}
+                    self.persist_session=false;self.status("Saved session cleared; new browsing history will not be persisted");}
+                PIN_TAB=>{let t=self.tabs.current_mut();t.pinned=!t.pinned;self.tab_labels();}
+                RENAME_TAB=>{let name=text(self.c.name);self.tabs.current_mut().title=if name.is_empty(){None}else{Some(name)};self.tab_labels();}
+                TAB_LEFT|TAB_RIGHT=>{let i=self.tabs.active;let j=if id==TAB_LEFT{i.saturating_sub(1)}else{(i+1).min(self.tabs.tabs.len()-1)};self.tabs.reorder(i,j)?;self.tab_labels();}
+                INVERT=>{self.capture();let paths=DISPLAY.with(|d|{let d=d.borrow();d.indices.iter().map(|&i|d.entries[i].clone()).collect::<Vec<_>>()});self.tabs.current_mut().selection.invert(&paths);self.render();}
+                SAME_EXT=>{let p=self.one()?;let ext=p.extension().ok_or_else(||io::Error::other("Item has no extension"))?;let paths=DISPLAY.with(|d|{let d=d.borrow();d.indices.iter().map(|&i|d.entries[i].clone()).collect::<Vec<_>>()});self.tabs.current_mut().selection.by_extension(&paths,ext);self.render();}
+                OPEN_WITH=>{let p=self.one()?;core::platform::open_with(self.hwnd,&p)?;}
                 NEW_WINDOW=>{std::process::Command::new(std::env::current_exe()?).arg(self.tabs.current().nav.current()).spawn()?;}
                 _=>{}
             }Ok(())
@@ -265,7 +289,7 @@ mod win{
             else if key==0x74{Some(REFRESH)}
             else if ctrl()&&key==b'L' as u32{unsafe{SetFocus(self.c.address);};send(self.c.address,0xb1,0,-1);return true;}
             else if ctrl()&&key==b'F' as u32{unsafe{SetFocus(self.c.filter);};return true;}
-            else if ctrl()&&key==b'T' as u32{Some(NEWTAB)}else if ctrl()&&shift()&&key==b'R' as u32{Some(RESTORETAB)}
+            else if ctrl()&&key==b'T' as u32{Some(NEWTAB)}else if ctrl()&&shift()&&key==b'T' as u32{Some(RESTORETAB)}
             else if ctrl()&&key==b'W' as u32{Some(CLOSETAB)}
             else if alt()&&key==0x25{Some(BACK)}else if alt()&&key==0x27{Some(FORWARD)}else if alt()&&key==0x26{Some(UP)}
             else if list&&ctrl()&&key==b'A' as u32{set_selected(self.c.list,-1,LV_SELECTED);return true;}
@@ -296,11 +320,12 @@ mod win{
                 }
                 WM_NOTIFY if b!=0=>{unsafe{let hdr=&*(b as *const Header);if hdr.id==LIST as W{
                     if hdr.code == -3{if let Err(e)=app.command(OPEN){app.error(e);}}
+                    else if hdr.code == -109{let paths=app.current_paths();if !paths.is_empty(){match core::platform::drag_copy(h,&paths){Ok(true)=>app.status("Copied files via Shell drag and drop"),Ok(false)=>(),Err(e)=>app.error(e)}}}
                     else if hdr.code == -108{let n=&*(b as *const ListNotify);app.sort_by(match n.sub{1=>Sort::Kind,2=>Sort::Size,3=>Sort::Modified,_=>Sort::Name});}
                 }}true}
-                WM_CONTEXTMENU if a as H==app.c.list=>{unsafe{let menu=CreatePopupMenu();if menu!=0{for (id,label) in [(OPEN,"Open"),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(RENAME,"Rename (use name field)"),(DELETE,"Recycle"),(PROPS,"Properties"),(PATHCOPY,"Copy path")]{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}let mut p=Point{x:0,y:0};GetCursorPos(&mut p);let cmd=TrackPopupMenu(menu,0x100|2,p.x,p.y,0,h,ptr::null()) as u16;DestroyMenu(menu);if cmd!=0{if let Err(e)=app.command(cmd){app.error(e);}}}}true}
+                WM_CONTEXTMENU if a as H==app.c.list=>{unsafe{let menu=CreatePopupMenu();if menu!=0{for (id,label) in [(OPEN,"Open"),(OPEN_WITH,"Open with..."),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(RENAME,"Rename (use name field)"),(DELETE,"Recycle"),(PROPS,"Properties"),(PATHCOPY,"Copy path")]{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}let mut p=Point{x:0,y:0};GetCursorPos(&mut p);let cmd=TrackPopupMenu(menu,0x100|2,p.x,p.y,0,h,ptr::null()) as u16;DestroyMenu(menu);if cmd!=0{if let Err(e)=app.command(cmd){app.error(e);}}}}true}
                 WM_DROPFILES=>{let r=core::platform::drop_paths(a as H);unsafe{DragFinish(a as H);}if let Err(e)=r.and_then(|p|app.dropped(p)){app.error(e);}true}
-                WM_CLOSE=>{if app.cancel.is_some(){app.status("Task running. Wait or cancel before closing.");return true;}unsafe{DestroyWindow(h);}true}
+                WM_CLOSE=>{if app.cancel.is_some(){app.status("Task running. Wait or cancel before closing.");return true;}if app.persist_session{app.capture();if let Some(p)=&app.session_path{if let Err(e)=app.tabs.save(p){if msg(h,"Session save failed",&format!("{e}\nClose without saving?"),0x34)!=6{return true;}}}}unsafe{DestroyWindow(h);}true}
                 _=>false
             }
         });

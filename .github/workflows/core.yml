@@ -78,6 +78,16 @@ jobs:
             target/release/file-studio
             target/release/file-studio-desktop.exe
           if-no-files-found: error
+      - name: Archive verified source snapshot
+        if: runner.os == 'Linux'
+        shell: bash
+        run: git archive --format=zip --output=filestudio-source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: filestudio-source
+          path: filestudio-source.zip
+          if-no-files-found: error
   vendor-probe:
     runs-on: ubuntu-latest
     steps:

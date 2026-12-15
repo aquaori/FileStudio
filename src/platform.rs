@@ -22,13 +22,22 @@ mod win {
         fn CoUninitialize();
         fn CoCreateInstance(clsid:*const Guid,outer:Raw,context:u32,iid:*const Guid,obj:*mut Raw)->i32;
         fn CoTaskMemFree(p:Raw);
+        fn OleInitialize(reserved:Raw)->i32;
+        fn OleUninitialize();
     }
+    #[repr(C)]
+    struct OpenAsInfo{file:*const u16,class:*const u16,flags:u32}
     #[repr(C)]
     struct RecycleInfo {size:u32,bytes:i64,items:i64}
     #[link(name="shell32")]
     extern "system" {
         fn SHCreateItemFromParsingName(path:*const u16,ctx:Raw,iid:*const Guid,obj:*mut Raw)->i32;
         fn SHQueryRecycleBinW(root:*const u16,info:*mut RecycleInfo)->i32;
+        fn SHParseDisplayName(name:*const u16,ctx:Raw,pidl:*mut Raw,mask:u32,out:*mut u32)->i32;
+        fn ILFindLastID(pidl:Raw)->Raw;
+        fn SHCreateDataObject(folder:Raw,n:u32,items:*const Raw,inner:Raw,iid:*const Guid,obj:*mut Raw)->i32;
+        fn SHDoDragDrop(hwnd:isize,object:Raw,source:Raw,effects:u32,result:*mut u32)->i32;
+        fn SHOpenWithDialog(hwnd:isize,info:*const OpenAsInfo)->i32;
         fn SHGetKnownFolderPath(id:*const Guid,flags:u32,token:Raw,path:*mut *mut u16)->i32;
         fn DragQueryFileW(h:Raw,index:u32,out:*mut u16,n:u32)->u32;
     }
@@ -74,15 +83,16 @@ mod win {
         else if raw.starts_with(&verb){PathBuf::from(OsString::from_wide(&raw[verb.len()..]))}
         else {p.to_owned()}
     }
-    pub fn can_recycle(path:&Path)->io::Result<()>{
+    pub fn recycle_stats(path:&Path)->io::Result<(i64,i64)>{
         let p=shell_path(path);
         let s:Vec<u16>=p.as_os_str().encode_wide().collect();
         if s.len()<3 || s[1]!=58 || s[2]!=92 {return Err(super::super::unsupported("recycle is limited to local fixed drives"));}
         let root=[s[0],58,92,0];
         if unsafe{GetDriveTypeW(root.as_ptr())}!=3{return Err(super::super::unsupported("this drive is not a fixed local disk"));}
         let mut info=RecycleInfo{size:std::mem::size_of::<RecycleInfo>() as u32,bytes:0,items:0};
-        hr(unsafe{SHQueryRecycleBinW(root.as_ptr(),&mut info)})
+        hr(unsafe{SHQueryRecycleBinW(root.as_ptr(),&mut info)})?;Ok((info.items,info.bytes))
     }
+    pub fn can_recycle(path:&Path)->io::Result<()>{recycle_stats(path).map(|_|())}
     pub fn recycle(path:&Path)->io::Result<()>{
         can_recycle(path)?;
         // Dedicated STA call context; no permanent-delete fallback. FOFX_RECYCLEONDELETE
@@ -117,6 +127,32 @@ mod win {
         let success=unsafe{GetFileInformationByHandle(h,&mut info)};
         let result=if success==0{Err(io::Error::last_os_error())}else if info.attrs&0x400!=0{Err(super::super::unsupported("reparse point identity not eligible for undo"))}else{Ok((info.volume as u64,((info.index_hi as u64)<<32)|info.index_lo as u64))};
         unsafe{CloseHandle(h);}result
+    }
+    struct Pidl(Raw);
+    impl Drop for Pidl{fn drop(&mut self){if !self.0.is_null(){unsafe{CoTaskMemFree(self.0);}}}}
+    fn parse_pidl(path:&Path)->io::Result<Pidl>{let mut p=ptr::null_mut();let w=wide(shell_path(path).as_os_str());hr(unsafe{SHParseDisplayName(w.as_ptr(),ptr::null_mut(),&mut p,0,ptr::null_mut())})?;if p.is_null(){Err(io::Error::other("null Shell PIDL"))}else{Ok(Pidl(p))}}
+    struct Ole;
+    impl Ole{fn init()->io::Result<Self>{hr(unsafe{OleInitialize(ptr::null_mut())})?;Ok(Self)}}
+    impl Drop for Ole{fn drop(&mut self){unsafe{OleUninitialize();}}}
+    /// Native Shell data object. Copy-only drag-out: never delegate source deletion.
+    pub fn drag_copy(hwnd:isize,paths:&[PathBuf])->io::Result<bool>{
+        if paths.is_empty()||paths.len()>100_000{return Err(super::super::invalid("invalid drag selection"));}
+        let parent=super::super::parent_of(&paths[0])?.canonicalize()?;
+        for p in paths{if super::super::parent_of(p)?.canonicalize()?!=parent{return Err(super::super::invalid("drag requires one real parent"));}}
+        let _ole=Ole::init()?;let folder=parse_pidl(&parent)?;
+        let children=paths.iter().map(|p|parse_pidl(p)).collect::<io::Result<Vec<_>>>()?;
+        let relative=children.iter().map(|p|unsafe{ILFindLastID(p.0)}).collect::<Vec<_>>();
+        if relative.iter().any(|p|p.is_null()){return Err(io::Error::other("invalid child PIDL"));}
+        let iid=guid(0x0000010e,0,0,[0xc0,0,0,0,0,0,0,0x46]);
+        let mut obj=ptr::null_mut();hr(unsafe{SHCreateDataObject(folder.0,relative.len() as u32,relative.as_ptr(),ptr::null_mut(),&iid,&mut obj)})?;
+        if obj.is_null(){return Err(io::Error::other("null Shell data object"));}
+        let obj=Obj(obj);let mut effect=0;hr(unsafe{SHDoDragDrop(hwnd,obj.0,ptr::null_mut(),1,&mut effect)})?;Ok(effect==1)
+    }
+    pub fn open_with(hwnd:isize,path:&Path)->io::Result<()>{
+        let _com=Com::init()?;
+        let p=wide(shell_path(&path.canonicalize()?).as_os_str());
+        let info=OpenAsInfo{file:p.as_ptr(),class:ptr::null(),flags:4};
+        hr(unsafe{SHOpenWithDialog(hwnd,&info)})
     }
     pub fn volumes()->io::Result<Vec<Volume>>{
         let mask=unsafe{GetLogicalDrives()};if mask==0{return Err(io::Error::last_os_error());}

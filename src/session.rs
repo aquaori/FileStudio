@@ -52,3 +52,94 @@ impl Tabs{
         self.active=if self.active==from{to}else if from<self.active&&self.active<=to{self.active-1}else if to<=self.active&&self.active<from{self.active+1}else{self.active};Ok(())
     }
 }
+
+
+// Versioned, bounded local session persistence. Paths are encoded losslessly
+// for the current OS. No filesystem access or command execution while decoding.
+const MAX_SESSION:usize=8*1024*1024;
+struct Encoder(Vec<u8>);
+impl Encoder{
+    fn u32(&mut self,n:usize)->io::Result<()>{self.0.extend_from_slice(&u32::try_from(n).map_err(|_|super::invalid("session too large"))?.to_le_bytes());Ok(())}
+    fn flag(&mut self,b:bool){self.0.push(b as u8);}
+    fn os(&mut self,s:&std::ffi::OsStr)->io::Result<()>{
+        #[cfg(windows)] let bytes={use std::os::windows::ffi::OsStrExt;s.encode_wide().flat_map(u16::to_le_bytes).collect::<Vec<_>>()};
+        #[cfg(unix)] let bytes={use std::os::unix::ffi::OsStrExt;s.as_bytes().to_vec()};
+        #[cfg(not(any(windows,unix)))] let bytes=s.to_string_lossy().as_bytes().to_vec();
+        if bytes.len()>65536{return Err(super::invalid("session string exceeds limit"));}
+        self.u32(bytes.len())?;self.0.extend_from_slice(&bytes);if self.0.len()>MAX_SESSION{return Err(super::invalid("session exceeds limit"));}Ok(())
+    }
+    fn path(&mut self,p:&Path)->io::Result<()>{self.os(p.as_os_str())}
+    fn paths<'a>(&mut self,paths:impl IntoIterator<Item=&'a PathBuf>,max:usize)->io::Result<()>{
+        let paths=paths.into_iter().take(max).collect::<Vec<_>>();self.u32(paths.len())?;for p in paths{self.path(p)?;}Ok(())
+    }
+    fn state(&mut self,s:&DirectoryState)->io::Result<()>{
+        self.0.push(match s.view{View::Details=>0,View::List=>1,View::Grid=>2,View::Columns=>3});
+        self.0.push(match s.sort{Sort::Name=>0,Sort::Size=>1,Sort::Modified=>2,Sort::Kind=>3});
+        self.flag(s.descending);self.flag(s.show_hidden);self.os(std::ffi::OsStr::new(&s.filter))?;
+        self.u32(s.scroll.min(u32::MAX as usize))?;self.paths(&s.selected,512)
+    }
+    fn tab(&mut self,t:&Tab)->io::Result<()>{
+        self.path(t.nav.current())?;self.paths(t.nav.back.iter().rev(),64)?;self.paths(t.nav.forward.iter().rev(),64)?;
+        self.flag(t.pinned);self.flag(t.title.is_some());if let Some(title)=&t.title{self.os(title)?;}
+        let mut current=t.state.clone();current.selected=t.selection.current.clone();self.state(&current)?;
+        let known=t.order.iter().rev().filter_map(|p|t.states.get(p).map(|s|(p,s))).take(64).collect::<Vec<_>>();
+        self.u32(known.len())?;for (p,s) in known{self.path(p)?;self.state(s)?;}Ok(())
+    }
+}
+struct Decoder<'a>{data:&'a[u8],at:usize}
+impl<'a>Decoder<'a>{
+    fn take(&mut self,n:usize)->io::Result<&'a[u8]>{let end=self.at.checked_add(n).ok_or_else(||super::invalid("session overflow"))?;let b=self.data.get(self.at..end).ok_or_else(||super::invalid("truncated session"))?;self.at=end;Ok(b)}
+    fn byte(&mut self)->io::Result<u8>{Ok(self.take(1)?[0])}
+    fn n(&mut self,max:usize)->io::Result<usize>{let n=u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize;if n>max{return Err(super::invalid("session field exceeds limit"));}Ok(n)}
+    fn flag(&mut self)->io::Result<bool>{match self.byte()?{0=>Ok(false),1=>Ok(true),_=>Err(super::invalid("invalid session flag"))}}
+    fn os(&mut self)->io::Result<OsString>{
+        let n=self.n(65536)?;let b=self.take(n)?;
+        #[cfg(windows)]{use std::os::windows::ffi::OsStringExt;if n%2!=0{return Err(super::invalid("invalid UTF-16 bytes"));}let w=b.chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).collect::<Vec<_>>();if w.contains(&0){return Err(super::invalid("NUL in session field"));}Ok(OsString::from_wide(&w))}
+        #[cfg(unix)]{use std::os::unix::ffi::OsStringExt;if b.contains(&0){return Err(super::invalid("NUL in session field"));}Ok(OsString::from_vec(b.to_vec()))}
+        #[cfg(not(any(windows,unix)))]{Ok(OsString::from(String::from_utf8(b.to_vec()).map_err(|_|super::invalid("invalid session string"))?))}
+    }
+    fn path(&mut self)->io::Result<PathBuf>{let p=PathBuf::from(self.os()?);if !p.is_absolute(){return Err(super::invalid("session path is not absolute"));}Ok(p)}
+    fn paths(&mut self,max:usize)->io::Result<Vec<PathBuf>>{let n=self.n(max)?;(0..n).map(|_|self.path()).collect()}
+    fn state(&mut self)->io::Result<DirectoryState>{
+        let view=match self.byte()?{0=>View::Details,1=>View::List,2=>View::Grid,3=>View::Columns,_=>return Err(super::invalid("unknown view"))};
+        let sort=match self.byte()?{0=>Sort::Name,1=>Sort::Size,2=>Sort::Modified,3=>Sort::Kind,_=>return Err(super::invalid("unknown sort"))};
+        let descending=self.flag()?;let show_hidden=self.flag()?;let filter=self.os()?.into_string().map_err(|_|super::invalid("invalid filter"))?;
+        let scroll=self.n(u32::MAX as usize)?;let selected=self.paths(512)?.into_iter().collect();
+        Ok(DirectoryState{view,sort,descending,show_hidden,filter,scroll,selected})
+    }
+    fn tab(&mut self)->io::Result<Tab>{
+        let current=self.path()?;let mut back=self.paths(64)?;back.reverse();let mut forward=self.paths(64)?;forward.reverse();
+        let pinned=self.flag()?;let title=if self.flag()?{Some(self.os()?)}else{None};let state=self.state()?;
+        let mut selection=Selection::default();selection.set(state.selected.clone());
+        let n=self.n(64)?;let mut states=HashMap::new();let mut order=VecDeque::new();
+        for _ in 0..n{let p=self.path()?;let s=self.state()?;order.push_front(p.clone());states.insert(p,s);}
+        Ok(Tab{nav:Navigator{current,back,forward},selection,state,title,pinned,states,order})
+    }
+}
+impl Tabs{
+    pub fn encode(&self)->io::Result<Vec<u8>>{
+        if self.tabs.is_empty()||self.tabs.len()>64||self.active>=self.tabs.len(){return Err(super::invalid("invalid session tabs"));}
+        let mut e=Encoder(b"FSTAB\x01".to_vec());e.u32(self.active)?;e.u32(self.tabs.len())?;for t in &self.tabs{e.tab(t)?;}
+        let closed=self.closed.iter().rev().take(16).collect::<Vec<_>>();e.u32(closed.len())?;for t in closed{e.tab(t)?;}
+        if e.0.len()>MAX_SESSION{return Err(super::invalid("session exceeds limit"));}Ok(e.0)
+    }
+    pub fn decode(data:&[u8])->io::Result<Self>{
+        if data.len()>MAX_SESSION||!data.starts_with(b"FSTAB\x01"){return Err(super::invalid("unknown or oversized session"));}
+        let mut d=Decoder{data,at:6};let active=d.n(63)?;let n=d.n(64)?;if n==0||active>=n{return Err(super::invalid("invalid session active tab"));}
+        let tabs=(0..n).map(|_|d.tab()).collect::<io::Result<Vec<_>>>()?;let mut closed=VecDeque::new();
+        for _ in 0..d.n(16)?{closed.push_front(d.tab()?);}
+        if d.at!=data.len(){return Err(super::invalid("unexpected trailing session data"));}Ok(Self{tabs,active,closed})
+    }
+    pub fn load(path:&Path)->io::Result<Self>{
+        use std::io::Read;
+        let mut data=Vec::new();std::fs::File::open(path)?.take((MAX_SESSION+1) as u64).read_to_end(&mut data)?;Self::decode(&data)
+    }
+    pub fn save(&self,path:&Path)->io::Result<()>{
+        use std::{fs,io::Write};
+        let data=self.encode()?;let parent=super::parent_of(path)?;fs::create_dir_all(parent)?;
+        let stage=super::stage(parent)?;let tmp=stage.0.join("session.bin");
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;f.write_all(&data)?;f.sync_all()?;drop(f);
+        // Only this app-owned settings file is replaceable, never a user file.
+        fs::rename(&tmp,path)
+    }
+}

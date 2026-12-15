@@ -106,3 +106,15 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     let n=run_batch_guarded(plans,&Cancel::default(),true,|_,r|assert!(r.result.is_err()));
     assert_eq!(n,1);assert!(t.p("source").exists());assert!(!t.p("group/source").exists());
 }
+
+#[test]fn session_roundtrip_and_corruption(){
+    use file_studio::session::*;
+    let t=Temp::new();create_directory(&t.p("资料")).unwrap();let mut tabs=Tabs::new(&t.0).unwrap();
+    tabs.current_mut().state.filter="文档".into();tabs.current_mut().state.view=View::List;tabs.current_mut().title=Some("工作".into());
+    tabs.current_mut().change(|n|n.navigate(Path::new("资料"))).unwrap();tabs.duplicate();tabs.current_mut().pinned=true;
+    let bytes=tabs.encode().unwrap();let mut restored=Tabs::decode(&bytes).unwrap();
+    assert_eq!(restored.tabs.len(),2);assert_eq!(restored.active,1);assert!(restored.current().pinned);
+    restored.current_mut().change(|n|n.back()).unwrap();assert_eq!(restored.current().state.filter,"文档");assert_eq!(restored.current().state.view,View::List);
+    assert!(Tabs::decode(&bytes[..bytes.len()-1]).is_err());assert!(Tabs::decode(b"bad").is_err());
+    let path=t.p("session.bin");tabs.save(&path).unwrap();restored.save(&path).unwrap();assert_eq!(Tabs::load(&path).unwrap().active,1);
+}
