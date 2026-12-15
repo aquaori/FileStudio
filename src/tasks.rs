@@ -9,23 +9,24 @@ impl Stamp {
         Ok(Self{id:core::platform::identity(p)?,kind:e.kind,size:e.size,modified:e.modified})}
     pub fn matches(&self,p:&Path)->bool{Self::read(p).is_ok_and(|x| x==*self)}
 }
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum Action{CreateFile,CreateDir,Copy,Move,Recycle,PermanentDelete,Undo}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum Action{CreateFile,CreateDir,Copy,Move,Recycle,PermanentDelete,Undo,UndoCopy}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum Intent{Normal,Undo,Redo}
 #[derive(Debug,Clone)]
-pub struct Plan{pub action:Action,pub source:PathBuf,pub target:Option<PathBuf>,pub expected:Option<Stamp>,pub recursive:bool}
+pub struct Plan{pub action:Action,pub source:PathBuf,pub target:Option<PathBuf>,pub expected:Option<Stamp>,pub recursive:bool,pub reference:Option<Stamp>,pub intent:Intent}
 impl Plan {
-    pub fn create(p:PathBuf,directory:bool)->Self{Self{action:if directory{Action::CreateDir}else{Action::CreateFile},source:p,target:None,expected:None,recursive:false}}
+    pub fn create(p:PathBuf,directory:bool)->Self{Self{action:if directory{Action::CreateDir}else{Action::CreateFile},source:p,target:None,expected:None,recursive:false,reference:None,intent:Intent::Normal}}
     pub fn existing(action:Action,source:PathBuf,target:Option<PathBuf>)->io::Result<Self>{
         let source=source.canonicalize_parent_only()?;
         let expected=Some(Stamp::read(&source)?);
         if !matches!(action,Action::Copy|Action::Move|Action::Recycle|Action::PermanentDelete){return Err(core::invalid("invalid existing-object operation"));}
-        Ok(Self{action,source,target,expected,recursive:false})
+        Ok(Self{action,source,target,expected,recursive:false,reference:None,intent:Intent::Normal})
     }
 }
 trait CanonicalParent { fn canonicalize_parent_only(&self)->io::Result<PathBuf>; }
 impl CanonicalParent for PathBuf{fn canonicalize_parent_only(&self)->io::Result<PathBuf>{let name=self.file_name().ok_or_else(||core::invalid("root cannot be mutated"))?;Ok(core::parent_of(self)?.canonicalize()?.join(name))}}
 #[derive(Debug,Clone)]pub struct Record {
     pub when:SystemTime,pub action:Action,pub source:PathBuf,pub target:Option<PathBuf>,
-    pub result:Result<(),String>,pub after:Option<Stamp>,pub reversible:bool
+    pub result:Result<(),String>,pub before:Option<Stamp>,pub after:Option<Stamp>,pub reversible:bool,pub intent:Intent
 }
 impl Record{
     pub fn undo_plan(&self)->io::Result<Plan>{
@@ -34,11 +35,16 @@ impl Record{
         let stamp=self.after.as_ref().ok_or_else(||core::invalid("missing file identity"))?;
         if !stamp.matches(p){return Err(io::Error::other("undo refused: target changed"));}
         match self.action {
-            Action::Move=>Ok(Plan{action:Action::Undo,source:p.clone(),target:Some(self.source.clone()),expected:Some(stamp.clone()),recursive:false}),
+            Action::Move=>Ok(Plan{action:Action::Undo,source:p.clone(),target:Some(self.source.clone()),expected:Some(stamp.clone()),recursive:false,reference:None,intent:Intent::Undo}),
             Action::CreateDir|Action::CreateFile=>{
                 if stamp.kind==Kind::Directory && fs::read_dir(p)?.next().is_some(){return Err(io::Error::other("undo refused: directory not empty"));}
                 if stamp.kind==Kind::File && stamp.size!=Some(0){return Err(io::Error::other("undo refused: file no longer empty"));}
-                Ok(Plan{action:Action::Undo,source:p.clone(),target:None,expected:Some(stamp.clone()),recursive:false})
+                Ok(Plan{action:Action::Undo,source:p.clone(),target:None,expected:Some(stamp.clone()),recursive:false,reference:None,intent:Intent::Undo})
+            }
+            Action::Copy=>{
+                let original=self.before.as_ref().ok_or_else(||core::invalid("missing original identity"))?;
+                if !original.matches(&self.source){return Err(io::Error::other("original copy source changed"));}
+                Ok(Plan{action:Action::UndoCopy,source:p.clone(),target:Some(self.source.clone()),expected:Some(stamp.clone()),recursive:false,reference:Some(original.clone()),intent:Intent::Undo})
             }
             _=>Err(core::unsupported("undo not implemented for this operation"))
         }
@@ -54,6 +60,13 @@ fn execute(p:&Plan)->io::Result<Option<PathBuf>>{
         Action::Move=>core::move_path(&p.source,dst()?).map(Some),
         Action::Recycle=>core::recycle(&p.source).map(|_|None),
         Action::PermanentDelete=>core::delete_permanent(&p.source,p.recursive).map(|_|None),
+        Action::UndoCopy=>{
+            let original=dst()?;
+            if !p.reference.as_ref().is_some_and(|s|s.matches(original)){return Err(io::Error::other("original source no longer matches"));}
+            core::verify_tree(original,&p.source)?;
+            if !p.expected.as_ref().is_some_and(|s|s.matches(&p.source)){return Err(io::Error::other("copy changed before recycle"));}
+            core::recycle(&p.source).map(|_|None)
+        }
         Action::Undo if p.target.is_some()=>core::move_path(&p.source,dst()?).map(Some),
         Action::Undo=>{
             let e=core::properties(&p.source)?;
@@ -69,18 +82,38 @@ pub fn run(plan:Plan)->Record{
     let target=match &result{Ok(Some(p))=>Some(p.clone()),_=>plan.target.clone()};
     let after=if result.is_ok(){target.as_ref().and_then(|p|Stamp::read(p).ok())}else{None};
     let reversible=after.is_some() && match plan.action{
-        Action::CreateDir|Action::CreateFile=>true,
+        Action::CreateDir|Action::CreateFile|Action::Copy=>true,
         Action::Move=>plan.expected.as_ref().zip(after.as_ref()).is_some_and(|(a,b)|a.id==b.id),
         _=>false,
     };
-    Record{when:SystemTime::now(),action:plan.action,source:plan.source,target,result:result.map(|_|()).map_err(|e|e.to_string()),after,reversible}
+    Record{when:SystemTime::now(),action:plan.action,source:plan.source,target,result:result.map(|_|()).map_err(|e|e.to_string()),before:plan.expected,after,reversible,intent:plan.intent}
 }
-#[derive(Debug,Default)]pub struct History{records:VecDeque<Record>}
+#[derive(Debug,Default)]pub struct History{records:VecDeque<Record>,active:VecDeque<Record>,redo:Vec<Record>}
 impl History {
-    pub fn push(&mut self,r:Record){self.records.push_back(r);while self.records.len()>512{self.records.pop_front();}}
+    pub fn push(&mut self,r:Record){
+        if r.result.is_ok(){match r.intent{
+            Intent::Normal=>{self.redo.clear();self.active.push_back(r.clone());}
+            Intent::Undo=>{if let Some(orig)=self.active.pop_back(){self.redo.push(orig);}}
+            Intent::Redo=>{self.redo.pop();self.active.push_back(r.clone());}
+        }}
+        self.records.push_back(r);while self.records.len()>512{self.records.pop_front();}
+        while self.active.len()>512{self.active.pop_front();}if self.redo.len()>512{self.redo.remove(0);}
+    }
     pub fn records(&self)->&VecDeque<Record>{&self.records}
-    // Only the last successful operation can be undone, never skip intervening mutations.
-    pub fn undo_last(&self)->io::Result<Plan>{self.records.iter().rev().find(|r|r.result.is_ok()).ok_or_else(||core::invalid("no completed operation"))?.undo_plan()}
+    pub fn undo_last(&self)->io::Result<Plan>{self.active.back().ok_or_else(||core::invalid("no completed operation"))?.undo_plan()}
+    pub fn redo_last(&self)->io::Result<Plan>{
+        let orig=self.redo.last().ok_or_else(||core::invalid("nothing to redo"))?;
+        let mut p=match orig.action{
+            Action::CreateDir|Action::CreateFile=>Plan::create(orig.source.clone(),orig.action==Action::CreateDir),
+            Action::Copy|Action::Move=>{
+                let old=orig.before.as_ref().ok_or_else(||core::invalid("missing source identity"))?;
+                if !old.matches(&orig.source){return Err(io::Error::other("redo source changed"));}
+                Plan::existing(orig.action,orig.source.clone(),orig.target.clone())?
+            }
+            _=>return Err(core::unsupported("redo not supported")),
+        };
+        p.intent=Intent::Redo;Ok(p)
+    }
 }
 #[derive(Clone,Default)]pub struct Cancel(Arc<AtomicBool>);
 impl Cancel{pub fn cancel(&self){self.0.store(true,Ordering::Release);}pub fn requested(&self)->bool{self.0.load(Ordering::Acquire)}}

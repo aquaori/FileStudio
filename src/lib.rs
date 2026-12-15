@@ -179,6 +179,31 @@ fn publish(_: &Path, _: &Path) -> io::Result<()> { Err(unsupported("atomic no-re
 pub fn move_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
     let (src,k) = source(src)?;
     let dst = target(dst)?;
+    #[cfg(windows)]
+    if src!=dst && path_eq(&src,&dst) && path_eq(parent_of(&src)?,parent_of(&dst)?) {
+        // Case-only rename. A different existing identity is never overwritten.
+        match fs::symlink_metadata(&dst) {
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{publish(&src,&dst)?;return Ok(dst);}
+            Ok(_) if platform::identity(&src)?==platform::identity(&dst)?=>{},
+            Ok(_)=>return Err(exists()),
+            Err(e)=>return Err(e),
+        }
+        if publish(&src,&dst).is_ok(){return Ok(dst);}
+        for _ in 0..128{
+            let temp=parent_of(&src)?.join(format!(".filestudio-rename-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+            match publish(&src,&temp){
+                Ok(())=>{
+                    return match publish(&temp,&dst){
+                        Ok(())=>Ok(dst),
+                        Err(e)=>match publish(&temp,&src){Ok(())=>Err(e),Err(rollback)=>Err(io::Error::other(format!("rename failed ({e}); rollback failed ({rollback}); source retained at {}",temp.display())))}
+                    }
+                }
+                Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>return Err(e),
+            }
+        }
+        return Err(exists());
+    }
     check_pair(&src,k,&dst)?;
     match publish(&src,&dst) {
         Ok(()) => Ok(dst),
@@ -187,8 +212,10 @@ pub fn move_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
             // silently destroy the source after an incomplete or unsupported move.
             #[cfg(windows)] {
                 platform::can_recycle(&src)?;
+                let identity=platform::identity(&src)?;
                 copy_path(&src,&dst)?;
                 verify_tree(&src,&dst).map_err(|e| io::Error::other(format!("destination retained; source retained: verification failed: {e}")))?;
+                if platform::identity(&src)?!=identity{return Err(io::Error::other("destination retained; source identity changed before recycling"));}
                 recycle(&src).map_err(|e| io::Error::other(format!("destination retained; source recycling not confirmed: {e}")))?;
                 Ok(dst)
             }
@@ -222,27 +249,58 @@ fn stage(parent: &Path) -> io::Result<Stage> {
     }
     Err(exists())
 }
-fn copy_node(src: &Path, dst: &Path) -> io::Result<()> {
-    match kind(&fs::symlink_metadata(src)?) {
-        Kind::File => {
-            // Destination is under an exclusively created staging directory.
-            // std::fs::copy uses the native Windows copy implementation.
-            let before=fs::symlink_metadata(src)?;
-            let len=fs::copy(src,dst)?;
-            let after=fs::symlink_metadata(src)?;
-            if len!=before.len() || before.len()!=after.len() || before.modified().ok()!=after.modified().ok() || kind(&after)!=Kind::File {
-                return Err(io::Error::other("source changed during copy"));
-            }
-        }
-        Kind::Directory => {
-            fs::create_dir(dst)?;
-            for item in fs::read_dir(src)? {
-                let item = item?;
-                copy_node(&item.path(),&dst.join(item.file_name()))?;
-            }
-        }
-        _ => return Err(unsupported("copy refuses links, reparse points and special files")),
+fn preserve_times(path:&Path,meta:&fs::Metadata,directory:bool)->io::Result<()>{
+    let mut times=fs::FileTimes::new();
+    if let Ok(t)=meta.modified(){times=times.set_modified(t);}
+    if let Ok(t)=meta.accessed(){times=times.set_accessed(t);}
+    #[cfg(windows)] {
+        use std::os::windows::fs::{FileTimesExt,OpenOptionsExt};
+        if let Ok(t)=meta.created(){times=times.set_created(t);}
+        // FILE_WRITE_ATTRIBUTES, share all; BACKUP_SEMANTICS for directories.
+        let f=fs::OpenOptions::new().access_mode(0x100).share_mode(7).custom_flags(if directory{0x02000000}else{0}).open(path)?;
+        f.set_times(times)
     }
+    #[cfg(not(windows))] {
+        let _=directory;fs::File::open(path)?.set_times(times)
+    }
+}
+fn copy_node(src: &Path, dst: &Path) -> io::Result<()> {
+    // Depth-first traversal with explicit frames, not unbounded Rust recursion.
+    enum Step { Visit(PathBuf,PathBuf), Directory{source:PathBuf,target:PathBuf,meta:fs::Metadata,children:fs::ReadDir} }
+    let mut stack=vec![Step::Visit(src.to_owned(),dst.to_owned())];
+    while let Some(step)=stack.pop(){match step{
+        Step::Visit(source,target)=>{
+            let before=fs::symlink_metadata(&source)?;
+            match kind(&before){
+                Kind::File=>{
+                    let len=fs::copy(&source,&target)?;
+                    let after=fs::symlink_metadata(&source)?;
+                    if len!=before.len()||before.len()!=after.len()||before.modified().ok()!=after.modified().ok()||kind(&after)!=Kind::File{
+                        return Err(io::Error::other("source changed during copy"));
+                    }
+                    // Windows native copy preserves file timestamps and attributes.
+                    #[cfg(not(windows))] preserve_times(&target,&before,false)?;
+                }
+                Kind::Directory=>{
+                    fs::create_dir(&target)?;
+                    let children=fs::read_dir(&source)?;
+                    stack.push(Step::Directory{source,target,meta:before,children});
+                }
+                _=>return Err(unsupported("copy refuses links, reparse points and special files")),
+            }
+        }
+        Step::Directory{source,target,meta,mut children}=>{
+            if let Some(entry)=children.next(){
+                let e=entry?;let child=Step::Visit(e.path(),target.join(e.file_name()));
+                stack.push(Step::Directory{source,target,meta,children});stack.push(child);
+            }else{
+                let after=fs::symlink_metadata(&source)?;
+                if kind(&after)!=Kind::Directory||after.modified().ok()!=meta.modified().ok(){return Err(io::Error::other("source directory changed during copy"));}
+                preserve_times(&target,&meta,true)?;
+                #[cfg(unix)] fs::set_permissions(&target,meta.permissions())?;
+            }
+        }
+    }}
     Ok(())
 }
 /// Copies regular contents into staging, then publishes without overwrite.
@@ -287,29 +345,36 @@ pub fn recycle(path: &Path) -> io::Result<()> {
     platform::recycle(&src)
 }
 
-/// Check the regular-file contents and directory structure. This is not an ACL,
-/// alternate-stream or adversarial concurrent-mutation proof.
-pub fn verify_tree(src:&Path,dst:&Path)->io::Result<()> {
+/// Check regular file data, directory shape and Windows named data streams.
+/// This is not an ACL or adversarial concurrent-mutation proof.
+fn verify_bytes(src:&Path,dst:&Path,len:u64,p:&mut [u8],q:&mut [u8])->io::Result<()>{
     use std::io::Read;
-    let a=fs::symlink_metadata(src)?;
-    let b=fs::symlink_metadata(dst)?;
-    if kind(&a)!=kind(&b) {return Err(io::Error::other("type mismatch"));}
-    match kind(&a) {
-        Kind::File => {
-            if a.len()!=b.len(){return Err(io::Error::other("length mismatch"));}
-            let mut x=fs::File::open(src)?;let mut y=fs::File::open(dst)?;
-            let mut p=vec![0u8;128*1024];let mut q=vec![0u8;128*1024];
-            let mut remaining=a.len();
-            while remaining>0 {let n=remaining.min(p.len() as u64) as usize;x.read_exact(&mut p[..n])?;y.read_exact(&mut q[..n])?;if p[..n]!=q[..n]{return Err(io::Error::other("content mismatch"));}remaining-=n as u64;}
-            if x.read(&mut p[..1])?!=0 || y.read(&mut q[..1])?!=0 || a.modified().ok()!=fs::metadata(src)?.modified().ok(){return Err(io::Error::other("file changed during verification"));}
+    let mut x=fs::File::open(src)?;let mut y=fs::File::open(dst)?;let mut remaining=len;
+    while remaining>0{let n=remaining.min(p.len() as u64) as usize;x.read_exact(&mut p[..n])?;y.read_exact(&mut q[..n])?;if p[..n]!=q[..n]{return Err(io::Error::other("content mismatch"));}remaining-=n as u64;}
+    if x.read(&mut p[..1])?!=0||y.read(&mut q[..1])?!=0{return Err(io::Error::other("length changed during verification"));}
+    Ok(())
+}
+pub fn verify_tree(src:&Path,dst:&Path)->io::Result<()> {
+    let mut p=vec![0u8;128*1024];let mut q=vec![0u8;128*1024];let mut pending=vec![(src.to_owned(),dst.to_owned())];
+    while let Some((src,dst))=pending.pop(){
+        let a=fs::symlink_metadata(&src)?;let b=fs::symlink_metadata(&dst)?;
+        if kind(&a)!=kind(&b){return Err(io::Error::other("type mismatch"));}
+        match kind(&a){
+            Kind::File=>{
+                if a.len()!=b.len(){return Err(io::Error::other("length mismatch"));}
+                verify_bytes(&src,&dst,a.len(),&mut p,&mut q)?;
+            }
+            Kind::Directory=>{
+                let mut names=fs::read_dir(&src)?.map(|e|e.map(|x|x.file_name())).collect::<io::Result<Vec<_>>>()?;
+                let mut dest=fs::read_dir(&dst)?.map(|e|e.map(|x|x.file_name())).collect::<io::Result<Vec<_>>>()?;
+                names.sort();dest.sort();if names!=dest{return Err(io::Error::other("directory contents mismatch"));}
+                pending.extend(names.into_iter().map(|n|(src.join(&n),dst.join(n))));
+            }
+            _=>return Err(unsupported("cannot verify links or special files")),
         }
-        Kind::Directory => {
-            let mut names=fs::read_dir(src)?.map(|e|e.map(|x|x.file_name())).collect::<io::Result<Vec<_>>>()?;
-            let mut dest=fs::read_dir(dst)?.map(|e|e.map(|x|x.file_name())).collect::<io::Result<Vec<_>>>()?;
-            names.sort();dest.sort();if names!=dest{return Err(io::Error::other("directory contents mismatch"));}
-            for n in names { verify_tree(&src.join(&n),&dst.join(n))?; }
-        }
-        _=>return Err(unsupported("cannot verify links or special files")),
+        #[cfg(windows)] platform::verify_streams(&src,&dst,&mut p,&mut q)?;
+        let aa=fs::symlink_metadata(&src)?;let bb=fs::symlink_metadata(&dst)?;
+        if a.modified().ok()!=aa.modified().ok()||b.modified().ok()!=bb.modified().ok()||a.len()!=aa.len()||b.len()!=bb.len(){return Err(io::Error::other("object changed during verification"));}
     }
     Ok(())
 }

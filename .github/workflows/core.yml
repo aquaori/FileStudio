@@ -70,6 +70,53 @@ jobs:
             if ($p.ExitCode -ne 0 -or !(Test-Path "$root/gui-smoke.txt")) { throw "GUI smoke failed: $($p.ExitCode)" }
             Write-Host "Native Win32 window and asynchronous create-file smoke passed"
           } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+      - name: Windows recycle and cross-volume integration
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/file-studio.exe).Path
+          $root = Join-Path $env:LOCALAPPDATA "Temp\filestudio-shell-$env:GITHUB_RUN_ID"
+          $dst = Join-Path $env:RUNNER_TEMP "filestudio-cross-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root,$dst -ErrorAction Stop | Out-Null
+          function Invoke-CoreBounded([string[]]$Arguments) {
+            $argLine = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+            $out = Join-Path $dst "command-out.txt"
+            $err = Join-Path $dst "command-err.txt"
+            $p = Start-Process -FilePath $exe -ArgumentList $argLine -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+            if (!$p.WaitForExit(20000)) { $p.Kill(); throw "Shell operation timeout" }
+            if ($p.ExitCode -ne 0) { Get-Content $err; throw "Shell operation failed: $($p.ExitCode)" }
+            Get-Content $out
+          }
+          try {
+            $drive = [IO.Path]::GetPathRoot($root)
+            # The CLI accepts an absolute drive path (without a trailing slash argument).
+            $beforeText = & $exe recycle-stats $drive
+            if ($LASTEXITCODE) { throw "Recycle bin unavailable on test source volume" }
+            $before = [long]($beforeText.Split(' ')[0])
+            $f = Join-Path $root "recycle-$env:GITHUB_RUN_ID.txt"
+            Set-Content -LiteralPath $f -Value "recycle integration fixture"
+            Invoke-CoreBounded @("recycle",$f)
+            if (Test-Path -LiteralPath $f) { throw "source still exists after recycle" }
+            $afterText = & $exe recycle-stats $drive
+            if ($LASTEXITCODE) { throw "recycle stats failed after delete" }
+            $after = [long]($afterText.Split(' ')[0])
+            if ($after -le $before) { throw "No confirmed recycle-bin item increase" }
+            Write-Host "Windows recycle verified: count $before -> $after"
+            if ([IO.Path]::GetPathRoot($dst) -eq $drive) {
+              Write-Warning "Cross-volume smoke skipped: runner exposes same source and destination volume"
+            } else {
+              $source = Join-Path $root "source"
+              New-Item -ItemType Directory -Path $source | Out-Null
+              Set-Content -LiteralPath (Join-Path $source "test.txt") -Value "cross-volume"
+              $target = Join-Path $dst "target"
+              Invoke-CoreBounded @("move",$source,$target)
+              if ((Test-Path -LiteralPath $source) -or !(Test-Path -LiteralPath (Join-Path $target "test.txt"))) { throw "cross-volume move incomplete" }
+              if ((Get-Content -LiteralPath (Join-Path $target "test.txt")) -ne "cross-volume") { throw "cross-volume content mismatch" }
+              Write-Host "Distinct-volume directory move verified: $drive -> $([IO.Path]::GetPathRoot($dst))"
+            }
+          } finally {
+            Remove-Item -LiteralPath $root,$dst -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: file-studio-core-${{ matrix.os }}

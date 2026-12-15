@@ -42,12 +42,17 @@ mod win {
         fn DragQueryFileW(h:Raw,index:u32,out:*mut u16,n:u32)->u32;
     }
     #[repr(C)]
+    struct StreamData{size:i64,name:[u16;296]}
+    #[repr(C)]
     struct ByHandle { attrs:u32,created:[u32;2],accessed:[u32;2],written:[u32;2],volume:u32,size_hi:u32,size_lo:u32,links:u32,index_hi:u32,index_lo:u32 }
     #[link(name="kernel32")]
     extern "system" {
         fn CreateFileW(path:*const u16,access:u32,share:u32,security:Raw,disposition:u32,flags:u32,template:Raw)->Raw;
         fn GetFileInformationByHandle(h:Raw,info:*mut ByHandle)->i32;
         fn CloseHandle(h:Raw)->i32;
+        fn FindFirstStreamW(path:*const u16,level:i32,data:*mut StreamData,flags:u32)->Raw;
+        fn FindNextStreamW(handle:Raw,data:*mut StreamData)->i32;
+        fn FindClose(handle:Raw)->i32;
         fn GetLogicalDrives()->u32;
         fn GetDriveTypeW(root:*const u16)->u32;
         fn GetDiskFreeSpaceExW(root:*const u16,available:*mut u64,total:*mut u64,free:*mut u64)->i32;
@@ -118,6 +123,37 @@ mod win {
             if cancelled!=0{return Err(io::Error::other("recycle cancelled or failed"));}
         }
         match std::fs::symlink_metadata(path){Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),_=>Err(io::Error::other("recycling not confirmed; source remains or could not be checked"))}
+    }
+    struct Find(Raw);
+    impl Drop for Find{fn drop(&mut self){unsafe{FindClose(self.0);}}}
+    fn streams(path:&Path)->io::Result<Vec<(OsString,u64)>>{
+        let w=wide(path.as_os_str());let mut data:StreamData=unsafe{std::mem::zeroed()};
+        let h=unsafe{FindFirstStreamW(w.as_ptr(),0,&mut data,0)};
+        if h as isize == -1{
+            let e=io::Error::last_os_error();
+            if e.raw_os_error()==Some(38){return Ok(Vec::new());}
+            return Err(io::Error::other(format!("cannot certify named streams on {}: {e}",path.display())));
+        }
+        let _find=Find(h);let mut result=Vec::new();
+        loop{
+            let n=data.name.iter().position(|&x|x==0).ok_or_else(||io::Error::other("unterminated stream name"))?;
+            let name=OsString::from_wide(&data.name[..n]);
+            if name!=OsStr::new("::$DATA"){
+                let s=name.to_string_lossy();
+                if !s.starts_with(':')||!s.ends_with(":$DATA")||s.contains(['\\','/'])||data.size<0{return Err(io::Error::other("unsupported stream format"));}
+                result.push((name,data.size as u64));
+            }
+            if unsafe{FindNextStreamW(h,&mut data)}==0{
+                let e=io::Error::last_os_error();if e.raw_os_error()==Some(38){break;}return Err(e);
+            }
+        }
+        result.sort();Ok(result)
+    }
+    pub fn verify_streams(src:&Path,dst:&Path,p:&mut[u8],q:&mut[u8])->io::Result<()>{
+        let a=streams(src)?;let b=streams(dst)?;
+        if a!=b{return Err(io::Error::other("named data streams differ; source must be retained"));}
+        for (n,len) in a{let mut x=src.as_os_str().to_owned();x.push(&n);let mut y=dst.as_os_str().to_owned();y.push(&n);super::super::verify_bytes(Path::new(&x),Path::new(&y),len,p,q)?;}
+        Ok(())
     }
     pub fn identity(path:&Path)->io::Result<(u64,u64)>{
         let w=wide(path.as_os_str());

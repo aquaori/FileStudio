@@ -118,3 +118,32 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     assert!(Tabs::decode(&bytes[..bytes.len()-1]).is_err());assert!(Tabs::decode(b"bad").is_err());
     let path=t.p("session.bin");tabs.save(&path).unwrap();restored.save(&path).unwrap();assert_eq!(Tabs::load(&path).unwrap().active,1);
 }
+
+#[cfg(windows)]
+#[test] fn case_only_rename_and_named_streams(){
+    let t=Temp::new();let f=t.p("alpha.txt");fs::write(&f,b"main").unwrap();
+    let id=platform::identity(&f).unwrap();
+    let renamed=rename(&f,OsStr::new("Alpha.txt")).unwrap();
+    assert_eq!(platform::identity(&renamed).unwrap(),id);
+    assert!(fs::read_dir(&t.0).unwrap().any(|e|e.unwrap().file_name()=="Alpha.txt"));
+    let mut stream=renamed.as_os_str().to_owned();stream.push(":filestudio-test");fs::write(PathBuf::from(stream),b"secondary").unwrap();
+    let target=t.p("copy.txt");copy_path(&renamed,&target).unwrap();
+    verify_tree(&renamed,&target).unwrap();
+    let mut stream=target.as_os_str().to_owned();stream.push(":filestudio-test");fs::write(PathBuf::from(stream),b"changedxx").unwrap();
+    assert!(verify_tree(&renamed,&target).is_err());
+}
+#[test]fn nested_tree_and_timestamps(){
+    let t=Temp::new();let mut p=t.p("src");create_directory(&p).unwrap();
+    for _ in 0..24{p.push("d");create_directory(&p).unwrap();}
+    fs::write(p.join("file"),b"file").unwrap();let dst=t.p("dst");
+    copy_path(&t.p("src"),&dst).unwrap();verify_tree(&t.p("src"),&dst).unwrap();
+    assert_eq!(fs::metadata(t.p("src")).unwrap().modified().unwrap(),fs::metadata(&dst).unwrap().modified().unwrap());
+}
+
+#[test]fn move_history_redo(){
+    use file_studio::tasks::*;
+    let t=Temp::new();fs::write(t.p("a"),b"move").unwrap();let mut h=History::default();
+    h.push(run(Plan::existing(Action::Move,t.p("a"),Some(t.p("b"))).unwrap()));
+    h.push(run(h.undo_last().unwrap()));assert!(t.p("a").exists());assert!(!t.p("b").exists());
+    h.push(run(h.redo_last().unwrap()));assert!(!t.p("a").exists());assert_eq!(fs::read(t.p("b")).unwrap(),b"move");
+}

@@ -21,7 +21,7 @@ mod win{
     const DELETE:u16=126;const PERMANENT:u16=127;const OPEN:u16=128;const PROPS:u16=129;const PATHCOPY:u16=130;
     const GROUP:u16=131;const UNDO:u16=132;const HISTORY:u16=133;const HIDDEN:u16=134;const RESTORESEL:u16=135;
     const SORT:u16=136;const VIEW:u16=137;const CANCEL:u16=138;const NEW_WINDOW:u16=139;
-    const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
+    const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
     #[repr(C)]struct Point{x:i32,y:i32}
     #[repr(C)]struct Rect{left:i32,top:i32,right:i32,bottom:i32}
     #[repr(C)]struct Msg{hwnd:H,message:u32,wparam:W,lparam:L,time:u32,pt:Point,private:u32}
@@ -224,6 +224,7 @@ mod win{
                 PROPS=>{let paths=self.current_paths();if paths.is_empty(){return Err(io::Error::other("Select items first"));}let s=paths.iter().take(20).map(|p|core::properties(p).map(|e|format!("{:?}\n{}\nSize: {}\nModified: {:?}\nReadonly: {}\n",e.kind,p.display(),format_size(e.size),e.modified,e.readonly)).unwrap_or_else(|e|e.to_string())).collect::<Vec<_>>().join("\n");msg(self.hwnd,"Properties",&s,0x40);}
                 PATHCOPY=>{let paths=self.current_paths();if paths.is_empty(){return Err(io::Error::other("Select items first"));}let mut s=OsString::new();for (i,p) in paths.iter().enumerate(){if i!=0{s.push("\r\n");}s.push(core::platform::shell_path(p).as_os_str());}core::platform::write_text(self.hwnd,&s)?;}
                 UNDO=>{self.ready()?;let p=self.history.undo_last()?;if msg(self.hwnd,"Undo",&format!("Undo last operation on {}?",p.source.display()),0x24)==6{self.start(vec![p])?;}}
+                REDO=>{self.ready()?;let p=self.history.redo_last()?;if msg(self.hwnd,"Redo",&format!("Redo {:?} on {}?",p.action,p.source.display()),0x24)==6{self.start(vec![p])?;}}
                 HISTORY=>{let s=self.history.records().iter().rev().take(30).map(|r|format!("{:?} {} {}: {}",r.action,r.source.display(),r.target.as_ref().map(|p|p.display().to_string()).unwrap_or_default(),r.result.as_ref().map(|_|"OK").unwrap_or_else(|e|e.as_str()))).collect::<Vec<_>>().join("\n");msg(self.hwnd,"Operation history",if s.is_empty(){"No operations yet"}else{&s},0x40);}
                 HIDDEN=>{self.capture();let state=&mut self.tabs.current_mut().state;state.show_hidden=!state.show_hidden;self.render();}
                 RESTORESEL=>{self.capture();let missing=self.tabs.current_mut().selection.restore(&self.entries);self.render();self.status(&format!("Restored previous selection; {missing} unavailable"));}
@@ -232,7 +233,7 @@ mod win{
                 CANCEL=>{if let Some(c)=&self.cancel{c.cancel();self.status("Cancelling after current item...");}}
                 SETTINGS=>{
                     let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
-                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension")]{
+                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension"),(REDO,"Redo last operation")]{
                         unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
                     }
                     let mut p=Point{x:0,y:0};unsafe{GetCursorPos(&mut p);}
@@ -294,7 +295,7 @@ mod win{
             else if alt()&&key==0x25{Some(BACK)}else if alt()&&key==0x27{Some(FORWARD)}else if alt()&&key==0x26{Some(UP)}
             else if list&&ctrl()&&key==b'A' as u32{set_selected(self.c.list,-1,LV_SELECTED);return true;}
             else if list&&ctrl()&&key==b'C' as u32{Some(COPY)}else if list&&ctrl()&&key==b'X' as u32{Some(CUT)}else if list&&ctrl()&&key==b'V' as u32{Some(PASTE)}
-            else if list&&ctrl()&&key==b'Z' as u32{Some(UNDO)}else if list&&key==0x2e{Some(if shift(){PERMANENT}else{DELETE})}
+            else if list&&ctrl()&&key==b'Z' as u32{Some(UNDO)}else if list&&ctrl()&&key==b'Y' as u32{Some(REDO)}else if list&&key==0x2e{Some(if shift(){PERMANENT}else{DELETE})}
             else if list&&key==0x71{if let Ok(p)=self.one(){if let Some(n)=p.file_name(){set(self.c.name,n);unsafe{SetFocus(self.c.name);};send(self.c.name,0xb1,0,-1);}}return true;}
             else{None};
             if let Some(id)=id{if let Err(e)=self.command(id){self.error(e);}true}else{false}
