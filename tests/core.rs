@@ -1,0 +1,70 @@
+use file_studio::*;
+use std::{fs, path::{Path,PathBuf}, time::{SystemTime,UNIX_EPOCH}, ffi::OsStr};
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let p=std::env::temp_dir().join(format!("filestudio-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&p).unwrap(); Self(p)
+    }
+    fn p(&self,n:&str)->PathBuf { self.0.join(n) }
+}
+impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
+#[test] fn browse_unicode_and_metadata() {
+    let t=Temp::new(); fs::write(t.p("资料.txt"),b"abc").unwrap(); create_directory(&t.p("sub")).unwrap();
+    let r=list(&t.0,Sort::Name,false,None).unwrap();
+    assert_eq!(r.len(),2); assert_eq!(r[0].kind,Kind::Directory);
+    assert_eq!(r[1].size,Some(3)); assert_eq!(list(&t.0,Sort::Name,false,Some("资料")).unwrap().len(),1);
+    let mut s=DirectoryStream::open(&t.0).unwrap(); assert_eq!(s.batch(1).unwrap().len(),1);
+    assert_eq!(s.batch(1).unwrap().len(),1); assert!(s.batch(1).unwrap().is_empty());
+    assert!(s.batch(0).is_err());
+}
+#[test] fn create_and_name_validation() {
+    let t=Temp::new(); let f=t.p("a.txt"); create_file(&f).unwrap(); assert!(create_file(&f).is_err());
+    for n in ["","..","a/b","a\\b","CON.txt","COM1","LPT².txt","a.","a ","a:b"] { assert!(validate_name(OsStr::new(n)).is_err(),"{n}"); }
+}
+#[test] fn copy_recursive_no_overwrite() {
+    let t=Temp::new(); create_directory(&t.p("src")).unwrap(); create_directory(&t.p("src/nested")).unwrap();
+    fs::write(t.p("src/nested/a.txt"),b"original").unwrap();
+    copy_path(&t.p("src"),&t.p("dst")).unwrap(); assert_eq!(fs::read(t.p("dst/nested/a.txt")).unwrap(),b"original");
+    fs::write(t.p("dst/nested/a.txt"),b"keep").unwrap();
+    assert!(copy_path(&t.p("src"),&t.p("dst")).is_err());
+    assert_eq!(fs::read(t.p("dst/nested/a.txt")).unwrap(),b"keep");
+    assert!(copy_path(&t.p("src"),&t.p("src/nested/loop")).is_err());
+    assert!(!t.p("src/nested/loop").exists());
+}
+#[test] fn rename_move_conflict() {
+    let t=Temp::new(); fs::write(t.p("a.txt"),b"x").unwrap(); fs::write(t.p("occupied"),b"y").unwrap();
+    assert!(move_path(&t.p("a.txt"),&t.p("occupied")).is_err());
+    rename(&t.p("a.txt"),OsStr::new("b.txt")).unwrap(); assert!(!t.p("a.txt").exists());
+    create_directory(&t.p("sub")).unwrap(); move_path(&t.p("b.txt"),&t.p("sub/b.txt")).unwrap();
+    assert_eq!(fs::read(t.p("sub/b.txt")).unwrap(),b"x");
+}
+#[test] fn delete_requires_explicit_path_and_recursion() {
+    let t=Temp::new(); create_directory(&t.p("sub")).unwrap(); fs::write(t.p("sub/a"),b"x").unwrap();
+    assert!(recycle(&t.p("sub")).is_err()); assert!(t.p("sub/a").exists());
+    assert!(delete_permanent(&t.p("sub"),false).is_err());
+    delete_permanent(&t.p("sub"),true).unwrap(); assert!(!t.p("sub").exists());
+    assert!(delete_permanent(Path::new("/"),true).is_err());
+}
+#[test] fn history_and_clipboard() {
+    let t=Temp::new(); create_directory(&t.p("src")).unwrap(); create_directory(&t.p("dst")).unwrap();
+    fs::write(t.p("src/a"),b"a").unwrap(); fs::write(t.p("src/b"),b"b").unwrap(); fs::write(t.p("dst/b"),b"keep").unwrap();
+    let mut n=Navigator::new(&t.0).unwrap(); n.navigate(Path::new("src")).unwrap();
+    assert_eq!(n.current(),t.p("src").canonicalize().unwrap()); assert!(n.navigate(Path::new("missing")).is_err());
+    n.back().unwrap(); n.forward().unwrap(); n.up().unwrap(); assert_eq!(n.current(),t.0.canonicalize().unwrap());
+    let mut c=Clipboard::new(ClipboardMode::Cut,vec![t.p("src/a"),t.p("src/b")]).unwrap();
+    let r=c.paste(&t.p("dst")); assert!(r[0].1.is_ok()); assert!(r[1].1.is_err());
+    assert!(!t.p("src/a").exists()); assert!(t.p("src/b").exists());
+    fs::remove_file(t.p("dst/b")).unwrap(); assert!(c.paste(&t.p("dst"))[0].1.is_ok());
+    assert!(c.paste(&t.p("dst")).is_empty());
+}
+#[cfg(unix)]
+#[test] fn symlink_copy_does_not_publish_partial_tree() {
+    use std::os::unix::fs::symlink;
+    let t=Temp::new(); create_directory(&t.p("src")).unwrap(); fs::write(t.p("outside"),b"safe").unwrap();
+    symlink(t.p("outside"),t.p("src/link")).unwrap();
+    assert!(copy_path(&t.p("src"),&t.p("dst")).is_err());
+    assert!(!t.p("dst").exists()); assert_eq!(fs::read(t.p("outside")).unwrap(),b"safe");
+    assert!(delete_permanent(&t.p("src"),true).is_err());
+    assert!(t.p("outside").exists());
+}

@@ -1,0 +1,74 @@
+name: Core validation
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo +stable test --locked --offline --all-targets
+      - run: cargo +stable build --locked --offline --release
+      - name: Windows executable smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/file-studio.exe).Path
+          $root = Join-Path $env:RUNNER_TEMP "filestudio-smoke-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          try {
+            & $exe mkdir "$root/source"; if ($LASTEXITCODE) { throw "mkdir failed" }
+            & $exe touch "$root/source/test.txt"; if ($LASTEXITCODE) { throw "touch failed" }
+            Set-Content "$root/source/test.txt" "File Studio"
+            & $exe copy "$root/source" "$root/copied"; if ($LASTEXITCODE) { throw "copy failed" }
+            & $exe rename "$root/copied/test.txt" "renamed.txt"; if ($LASTEXITCODE) { throw "rename failed" }
+            & $exe move "$root/copied/renamed.txt" "$root/moved.txt"; if ($LASTEXITCODE) { throw "move failed" }
+            & $exe list "$root"; if ($LASTEXITCODE) { throw "list failed" }
+            & $exe stat "$root/moved.txt"; if ($LASTEXITCODE) { throw "stat failed" }
+            if ((Get-Content "$root/moved.txt") -ne "File Studio") { throw "copy mismatch" }
+            & $exe copy "$root/source/test.txt" "$root/moved.txt"; if ($LASTEXITCODE -eq 0) { throw "overwrite accepted" }
+            & $exe recycle "$root/moved.txt"; if ($LASTEXITCODE -eq 0 -or !(Test-Path "$root/moved.txt")) { throw "unexpected recycle behavior" }
+            & $exe delete-permanent "$root/moved.txt" --confirm; if ($LASTEXITCODE -or (Test-Path "$root/moved.txt")) { throw "delete failed" }
+            Write-Host "Windows executable smoke passed"
+          } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: file-studio-core-${{ matrix.os }}
+          path: |
+            target/release/file-studio.exe
+            target/release/file-studio
+          if-no-files-found: error
+  vendor-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify third-party source dependency round trip
+        shell: bash
+        run: |
+          set -eux
+          mkdir -p vendor-probe/src vendor-probe/.cargo
+          printf '[package]\nname="vendor-probe"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nitoa="=1.0.15"\n' > vendor-probe/Cargo.toml
+          printf 'fn main() { assert_eq!(itoa::Buffer::new().format(42), "42"); }\n' > vendor-probe/src/main.rs
+          cd vendor-probe
+          cargo generate-lockfile
+          cargo vendor --locked vendor > .cargo/config.toml
+          CARGO_HOME="$(mktemp -d)" cargo run --locked --offline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vendor-probe
+          include-hidden-files: true
+          path: |
+            vendor-probe/Cargo.toml
+            vendor-probe/Cargo.lock
+            vendor-probe/src/
+            vendor-probe/.cargo/
+            vendor-probe/vendor/

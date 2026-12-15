@@ -1,0 +1,337 @@
+//! File Studio core: real filesystem operations, independent of GUI/plugins.
+#![deny(unsafe_op_in_unsafe_fn)]
+use std::{ffi::{OsStr, OsString}, fs, io, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::SystemTime};
+
+fn invalid(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, msg) }
+fn unsupported(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::Unsupported, msg) }
+fn exists() -> io::Error { io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists; no overwrite") }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind { Directory, File, Link, Other }
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: OsString,
+    pub kind: Kind,
+    pub size: Option<u64>,
+    pub modified: Option<SystemTime>,
+    pub readonly: bool,
+}
+fn is_link(m: &fs::Metadata) -> bool {
+    #[cfg(windows)] {
+        use std::os::windows::fs::MetadataExt;
+        m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))] { m.file_type().is_symlink() }
+}
+fn kind(m: &fs::Metadata) -> Kind {
+    if is_link(m) { Kind::Link } else if m.is_dir() { Kind::Directory }
+    else if m.is_file() { Kind::File } else { Kind::Other }
+}
+pub fn properties(path: &Path) -> io::Result<Entry> {
+    let m = fs::symlink_metadata(path)?;
+    let k = kind(&m);
+    Ok(Entry { path: path.to_owned(), name: path.file_name().unwrap_or(path.as_os_str()).to_owned(),
+        kind: k, size: (k == Kind::File).then_some(m.len()), modified: m.modified().ok(),
+        readonly: m.permissions().readonly() })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Sort { Name, Size, Modified, Kind }
+/// Non-recursive, incremental directory enumeration. Per-entry errors are surfaced.
+pub struct DirectoryStream(fs::ReadDir);
+impl DirectoryStream {
+    pub fn open(path: &Path) -> io::Result<Self> { Ok(Self(fs::read_dir(path)?)) }
+    pub fn batch(&mut self, limit: usize) -> io::Result<Vec<io::Result<Entry>>> {
+        if !(1..=4096).contains(&limit) { return Err(invalid("batch limit must be 1..=4096")); }
+        Ok(self.0.by_ref().take(limit).map(|x| x.and_then(|e| properties(&e.path()))).collect())
+    }
+}
+pub fn list(path: &Path, sort: Sort, descending: bool, filter: Option<&str>) -> io::Result<Vec<Entry>> {
+    let mut stream = DirectoryStream::open(path)?;
+    let mut result = Vec::new();
+    let filter = filter.map(str::to_lowercase);
+    loop {
+        let batch = stream.batch(256)?;
+        if batch.is_empty() { break; }
+        for item in batch {
+            let e = item?;
+            if filter.as_ref().is_none_or(|f| e.name.to_string_lossy().to_lowercase().contains(f)) { result.push(e); }
+        }
+    }
+    result.sort_by(|a,b| {
+        let d = (a.kind != Kind::Directory).cmp(&(b.kind != Kind::Directory));
+        if d != std::cmp::Ordering::Equal { return d; }
+        let v = match sort {
+            Sort::Name => a.name.to_string_lossy().to_lowercase().cmp(&b.name.to_string_lossy().to_lowercase()),
+            Sort::Size => a.size.cmp(&b.size),
+            Sort::Modified => a.modified.cmp(&b.modified),
+            Sort::Kind => a.kind.cmp(&b.kind),
+        }.then_with(|| a.name.cmp(&b.name));
+        if descending { v.reverse() } else { v }
+    });
+    Ok(result)
+}
+
+/// Portable Windows-compatible leaf-name policy; never treats a name as a path.
+pub fn validate_name(name: &OsStr) -> io::Result<()> {
+    let p = Path::new(name);
+    let mut c = p.components();
+    if !matches!(c.next(), Some(Component::Normal(n)) if n == name) || c.next().is_some() {
+        return Err(invalid("expected a single file name"));
+    }
+    let s = name.to_string_lossy();
+    if s.ends_with('.') || s.ends_with(' ') || s.chars().any(|x| x.is_control() || "<>:\"/\\|?*".contains(x)) {
+        return Err(invalid("invalid Windows file name"));
+    }
+    let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$")
+        || ["COM","LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| matches!(n,"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³"))) {
+        return Err(invalid("reserved Windows device name"));
+    }
+    Ok(())
+}
+fn parent_of(path: &Path) -> io::Result<&Path> {
+    let p = path.parent().ok_or_else(|| invalid("root is not an operation target"))?;
+    Ok(if p.as_os_str().is_empty() { Path::new(".") } else { p })
+}
+fn target(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| invalid("expected a non-root target"))?;
+    validate_name(name)?;
+    let parent = parent_of(path)?.canonicalize()?;
+    if !parent.is_dir() { return Err(invalid("target parent is not a directory")); }
+    Ok(parent.join(name))
+}
+fn absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(exists()), Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), Err(e) => Err(e),
+    }
+}
+fn source(path: &Path) -> io::Result<(PathBuf, Kind)> {
+    let name = path.file_name().ok_or_else(|| invalid("root is not an operation target"))?;
+    let parent = parent_of(path)?.canonicalize()?;
+    let full = parent.join(name);
+    let k = kind(&fs::symlink_metadata(&full)?);
+    if !matches!(k, Kind::File | Kind::Directory) { return Err(unsupported("links, reparse points and special files are not supported for mutations")); }
+    Ok((full.canonicalize()?, k))
+}
+fn path_eq(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)] { a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() }
+    #[cfg(not(windows))] { a == b }
+}
+fn check_pair(src: &Path, k: Kind, dst: &Path) -> io::Result<()> {
+    if path_eq(src,dst) || (k == Kind::Directory && dst.ancestors().any(|a| path_eq(src,a))) {
+        return Err(invalid("cannot copy or move into itself"));
+    }
+    absent(dst)
+}
+pub fn create_file(path: &Path) -> io::Result<PathBuf> {
+    let dst = target(path)?;
+    fs::OpenOptions::new().write(true).create_new(true).open(&dst)?;
+    Ok(dst)
+}
+pub fn create_directory(path: &Path) -> io::Result<PathBuf> {
+    let dst = target(path)?;
+    fs::create_dir(&dst)?;
+    Ok(dst)
+}
+
+/// Atomic no-replace rename on supported platforms; no cross-volume fallback.
+#[cfg(windows)]
+fn publish(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" { fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32; }
+    let a: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+    let b: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both pointers are live NUL-terminated Windows path buffers; flags=0 forbids replacement/copy fallback.
+    if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+#[cfg(target_os = "linux")]
+fn publish(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::{ffi::{CString, c_char, c_int, c_uint}, os::unix::ffi::OsStrExt};
+    extern "C" { fn renameat2(olddirfd: c_int, oldpath: *const c_char, newdirfd: c_int, newpath: *const c_char, flags: c_uint) -> c_int; }
+    let a = CString::new(src.as_os_str().as_bytes()).map_err(|_| invalid("NUL in path"))?;
+    let b = CString::new(dst.as_os_str().as_bytes()).map_err(|_| invalid("NUL in path"))?;
+    // SAFETY: valid C strings; AT_FDCWD=-100, RENAME_NOREPLACE=1.
+    if unsafe { renameat2(-100,a.as_ptr(),-100,b.as_ptr(),1) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+#[cfg(not(any(windows,target_os="linux")))]
+fn publish(_: &Path, _: &Path) -> io::Result<()> { Err(unsupported("atomic no-replace rename not implemented for this platform")) }
+
+pub fn move_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
+    let (src,k) = source(src)?;
+    let dst = target(dst)?;
+    check_pair(&src,k,&dst)?;
+    publish(&src,&dst)?;
+    Ok(dst)
+}
+pub fn rename(path: &Path, new_name: &OsStr) -> io::Result<PathBuf> {
+    validate_name(new_name)?;
+    move_path(path,&parent_of(path)?.join(new_name))
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+struct Stage(PathBuf);
+impl Drop for Stage {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+fn stage(parent: &Path) -> io::Result<Stage> {
+    for _ in 0..128 {
+        let p = parent.join(format!(".filestudio-stage-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        match fs::create_dir(&p) {
+            Ok(()) => return Ok(Stage(p)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(exists())
+}
+fn copy_node(src: &Path, dst: &Path) -> io::Result<()> {
+    match kind(&fs::symlink_metadata(src)?) {
+        Kind::File => {
+            let mut input = fs::File::open(src)?;
+            let mut output = fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+            io::copy(&mut input,&mut output)?;
+            output.sync_all()?;
+        }
+        Kind::Directory => {
+            fs::create_dir(dst)?;
+            for item in fs::read_dir(src)? {
+                let item = item?;
+                copy_node(&item.path(),&dst.join(item.file_name()))?;
+            }
+        }
+        _ => return Err(unsupported("copy refuses links, reparse points and special files")),
+    }
+    Ok(())
+}
+/// Copies regular contents into staging, then publishes without overwrite.
+/// Metadata/ACL/ADS preservation and hostile concurrent modification are not guaranteed yet.
+pub fn copy_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
+    let (src,k) = source(src)?;
+    let dst = target(dst)?;
+    check_pair(&src,k,&dst)?;
+    let stage = stage(parent_of(&dst)?)?;
+    let payload = stage.0.join("payload");
+    copy_node(&src,&payload)?;
+    publish(&payload,&dst)?;
+    Ok(dst)
+}
+
+/// Explicit irreversible deletion only. No silent fallback from recycle.
+pub fn delete_permanent(path: &Path, recursive: bool) -> io::Result<()> {
+    let (src,k) = source(path)?;
+    match k {
+        Kind::File => fs::remove_file(src),
+        Kind::Directory if recursive => {
+            // Reject unsupported entries before attempting recursive removal.
+            fn validate(p: &Path) -> io::Result<()> {
+                for e in fs::read_dir(p)? {
+                    let e = e?;
+                    match kind(&fs::symlink_metadata(e.path())?) {
+                        Kind::File => (), Kind::Directory => validate(&e.path())?,
+                        _ => return Err(unsupported("recursive deletion refuses links and reparse points")),
+                    }
+                }
+                Ok(())
+            }
+            validate(&src)?;
+            fs::remove_dir_all(src)
+        }
+        Kind::Directory => fs::remove_dir(src),
+        _ => Err(unsupported("unsupported deletion target")),
+    }
+}
+pub fn recycle(_: &Path) -> io::Result<()> {
+    Err(unsupported("system recycle bin adapter not implemented; use explicit permanent deletion only"))
+}
+#[cfg(windows)]
+pub fn open(path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name="shell32")]
+    extern "system" { fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize; }
+    let p = path.canonicalize()?;
+    let p: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    let op: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: null optional pointers; live, terminated operation/path buffers.
+    let r = unsafe { ShellExecuteW(0,op.as_ptr(),p.as_ptr(),std::ptr::null(),std::ptr::null(),1) };
+    if r > 32 { Ok(()) } else { Err(io::Error::other(format!("ShellExecuteW failed: {r}"))) }
+}
+#[cfg(not(windows))]
+pub fn open(path: &Path) -> io::Result<()> {
+    std::process::Command::new("xdg-open").arg(path.canonicalize()?).spawn().map(|_| ())
+}
+
+#[derive(Debug, Clone)]
+pub struct Navigator { current: PathBuf, back: Vec<PathBuf>, forward: Vec<PathBuf> }
+impl Navigator {
+    pub fn new(path: &Path) -> io::Result<Self> {
+        let current = Self::directory(path)?;
+        Ok(Self { current,back:Vec::new(),forward:Vec::new() })
+    }
+    fn directory(path: &Path) -> io::Result<PathBuf> {
+        let p = path.canonicalize()?;
+        if !p.is_dir() { return Err(invalid("not a directory")); }
+        Ok(p)
+    }
+    pub fn current(&self) -> &Path { &self.current }
+    pub fn navigate(&mut self, path: &Path) -> io::Result<()> {
+        let p = Self::directory(&self.current.join(path))?;
+        if !path_eq(&p,&self.current) {
+            self.back.push(std::mem::replace(&mut self.current,p));
+            self.forward.clear();
+        }
+        Ok(())
+    }
+    pub fn up(&mut self) -> io::Result<()> {
+        let p = self.current.parent().ok_or_else(|| invalid("already at root"))?.to_owned();
+        self.navigate(&p)
+    }
+    pub fn back(&mut self) -> io::Result<()> {
+        let p = Self::directory(self.back.last().ok_or_else(|| invalid("no back history"))?)?;
+        self.back.pop();
+        self.forward.push(std::mem::replace(&mut self.current,p));
+        Ok(())
+    }
+    pub fn forward(&mut self) -> io::Result<()> {
+        let p = Self::directory(self.forward.last().ok_or_else(|| invalid("no forward history"))?)?;
+        self.forward.pop();
+        self.back.push(std::mem::replace(&mut self.current,p));
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub enum ClipboardMode { Copy, Cut }
+#[derive(Debug)]
+pub struct Clipboard { mode: ClipboardMode, paths: Vec<PathBuf> }
+impl Clipboard {
+    pub fn new(mode: ClipboardMode, paths: Vec<PathBuf>) -> io::Result<Self> {
+        let mut normalized = Vec::new();
+        for p in paths {
+            let (p,_) = source(&p)?;
+            if !normalized.iter().any(|q: &PathBuf| path_eq(q,&p)) { normalized.push(p); }
+        }
+        // Reject ancestor + descendant selections: moving parent invalidates descendant.
+        for a in &normalized {
+            if normalized.iter().any(|b| !path_eq(a,b) && b.ancestors().any(|p| path_eq(a,p))) {
+                return Err(invalid("overlapping clipboard selections"));
+            }
+        }
+        Ok(Self { mode, paths: normalized })
+    }
+    pub fn paste(&mut self, dir: &Path) -> Vec<(PathBuf,io::Result<PathBuf>)> {
+        let mut results = Vec::new();
+        let mut pending = Vec::new();
+        for p in std::mem::take(&mut self.paths) {
+            let r = match p.file_name() {
+                Some(n) => match self.mode { ClipboardMode::Copy => copy_path(&p,&dir.join(n)), ClipboardMode::Cut => move_path(&p,&dir.join(n)) },
+                None => Err(invalid("missing source name")),
+            };
+            if matches!(self.mode,ClipboardMode::Copy) || r.is_err() { pending.push(p.clone()); }
+            results.push((p,r));
+        }
+        self.paths = pending;
+        results
+    }
+}
