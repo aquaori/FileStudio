@@ -98,3 +98,11 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     let r=run(Plan::create(t.p("empty"),false));assert!(r.reversible);fs::write(t.p("empty"),b"new data").unwrap();assert!(r.undo_plan().is_err());
     let cancel=Cancel::default();cancel.cancel();assert_eq!(run_batch(vec![Plan::create(t.p("never"),false)],&cancel,|_,_|panic!()),0);assert!(!t.p("never").exists());
 }
+
+#[test] fn failed_group_creation_blocks_dependent_move(){
+    use file_studio::tasks::*;
+    let t=Temp::new();create_directory(&t.p("group")).unwrap();fs::write(t.p("source"),b"untouched").unwrap();
+    let plans=vec![Plan::create(t.p("group"),true),Plan::existing(Action::Move,t.p("source"),Some(t.p("group/source"))).unwrap()];
+    let n=run_batch_guarded(plans,&Cancel::default(),true,|_,r|assert!(r.result.is_err()));
+    assert_eq!(n,1);assert!(t.p("source").exists());assert!(!t.p("group/source").exists());
+}

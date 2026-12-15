@@ -59,7 +59,7 @@ mod win{
     fn alt()->bool{unsafe{GetKeyState(0x12)<0}}
     fn child(parent:H,id:u16,class:&str,title:&str,style:u32,ex:u32)->io::Result<H>{
         let h=unsafe{CreateWindowExW(ex,ws(class).as_ptr(),ws(title).as_ptr(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|style,0,0,1,1,parent,id as H,GetModuleHandleW(ptr::null()),ptr::null_mut())};
-        if h==0{return Err(io::Error::last_os_error());}
+        if h==0{return Err(io::Error::other(format!("Create child {class}/{title}: {}",io::Error::last_os_error())));}
         send(h,0x30,unsafe{GetStockObject(17)} as W,1);Ok(h)
     }
     fn place(h:H,x:i32,y:i32,w:i32,ht:i32){unsafe{MoveWindow(h,x,y,w.max(1),ht.max(1),1);}}
@@ -318,18 +318,21 @@ mod win{
         false
     }
     pub fn run()->i32{
-        unsafe{SetProcessDPIAware();let init=Init{size:std::mem::size_of::<Init>() as u32,classes:0x00004001};if InitCommonControlsEx(&init)==0{return 2;}}
         let mut args=std::env::args_os().skip(1);let first=args.next();let test=first.as_deref()==Some(OsStr::new("--self-test"));
         let start=if test{args.next().map(PathBuf::from)}else{first.map(PathBuf::from)}.or_else(||core::platform::locations().into_iter().find(|x|x.label=="Home").map(|x|x.path)).or_else(||std::env::current_dir().ok());
         let Some(start)=start else{return 2;};
+        let trace=|s:&str| {if test{use std::io::Write;if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(start.join("gui-diagnostic.txt")){let _=writeln!(f,"{s}");}}};
+        trace("starting Win32 initialization");
+        unsafe{SetProcessDPIAware();let init=Init{size:std::mem::size_of::<Init>() as u32,classes:1};if InitCommonControlsEx(&init)==0{trace(&format!("InitCommonControlsEx(listview): {}",io::Error::last_os_error()));}else{trace("common controls initialized");}}
         let class=ws("FileStudioCoreDesktop");let instance=unsafe{GetModuleHandleW(ptr::null())};
         let wc=WndClass{style:3,proc:Some(wnd),cls:0,wnd:0,instance,icon:0,cursor:unsafe{LoadCursorW(0,32512usize as *const u16)},background:6,menu:ptr::null(),name:class.as_ptr()};
-        if unsafe{RegisterClassW(&wc)}==0{return 3;}
+        if unsafe{RegisterClassW(&wc)}==0{trace(&format!("RegisterClass: {}",io::Error::last_os_error()));return 3;}trace("window class registered");
         let hwnd=unsafe{CreateWindowExW(0,class.as_ptr(),ws("File Studio | Core Alpha").as_ptr(),0x00cf0000,0x80000000u32 as i32,0x80000000u32 as i32,1180,750,0,0,instance,ptr::null_mut())};
-        if hwnd==0{return 4;}
-        let app=match App::new(hwnd,&start,test){Ok(x)=>x,Err(e)=>{if !test{msg(hwnd,"File Studio",&e.to_string(),0x10);}return 5;}};
+        if hwnd==0{trace(&format!("CreateWindow: {}",io::Error::last_os_error()));return 4;}trace("window created");
+        let app=match App::new(hwnd,&start,test){Ok(x)=>x,Err(e)=>{trace(&format!("App::new: {e}"));if !test{msg(hwnd,"File Studio",&e.to_string(),0x10);}return 5;}};
         APP.with(|a|*a.borrow_mut()=Some(app));
-        if test{return if self_test(hwnd,&start){0}else{6};}
+        trace("controls and workers initialized");
+        if test{let ok=self_test(hwnd,&start);trace(if ok{"GUI smoke passed"}else{"GUI smoke failed"});return if ok{0}else{6};}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);let mut m:Msg=std::mem::zeroed();loop{let r=GetMessageW(&mut m,0,0,0);if r<=0{return if r<0{7}else{m.wparam as i32};}
             let handled=APP.with(|a|a.try_borrow_mut().ok().and_then(|mut x|x.as_mut().map(|x|x.keyboard(&m))).unwrap_or(false));
             if !handled&&IsDialogMessageW(hwnd,&mut m)==0{TranslateMessage(&m);DispatchMessageW(&m);}

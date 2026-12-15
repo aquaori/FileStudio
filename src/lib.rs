@@ -72,16 +72,20 @@ pub fn list(path: &Path, sort: Sort, descending: bool, filter: Option<&str>) -> 
     Ok(result)
 }
 pub fn sort_entries(result:&mut [Entry],sort:Sort,descending:bool) {
+    use std::cmp::Reverse;
+    if matches!(sort,Sort::Name) {
+        if descending {
+            result.sort_by_cached_key(|e|(e.kind!=Kind::Directory,Reverse((e.name.to_string_lossy().to_lowercase(),e.name.clone()))));
+        } else {
+            result.sort_by_cached_key(|e|(e.kind!=Kind::Directory,e.name.to_string_lossy().to_lowercase(),e.name.clone()));
+        }
+        return;
+    }
     result.sort_by(|a,b| {
-        let d = (a.kind != Kind::Directory).cmp(&(b.kind != Kind::Directory));
-        if d != std::cmp::Ordering::Equal { return d; }
-        let v = match sort {
-            Sort::Name => a.name.to_string_lossy().to_lowercase().cmp(&b.name.to_string_lossy().to_lowercase()),
-            Sort::Size => a.size.cmp(&b.size),
-            Sort::Modified => a.modified.cmp(&b.modified),
-            Sort::Kind => a.kind.cmp(&b.kind),
-        }.then_with(|| a.name.cmp(&b.name));
-        if descending { v.reverse() } else { v }
+        let d=(a.kind!=Kind::Directory).cmp(&(b.kind!=Kind::Directory));
+        if d!=std::cmp::Ordering::Equal{return d;}
+        let v=match sort{Sort::Size=>a.size.cmp(&b.size),Sort::Modified=>a.modified.cmp(&b.modified),Sort::Kind=>a.kind.cmp(&b.kind),Sort::Name=>unreachable!()}.then_with(||a.name.cmp(&b.name));
+        if descending{v.reverse()}else{v}
     });
 }
 

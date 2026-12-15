@@ -66,6 +66,7 @@ jobs:
           try {
             $p = Start-Process -FilePath $exe -ArgumentList @("--self-test", ('"' + $root + '"')) -PassThru
             if (!$p.WaitForExit(45000)) { $p.Kill(); throw "GUI smoke timeout" }
+            if (Test-Path "$root/gui-diagnostic.txt") { Get-Content "$root/gui-diagnostic.txt" }
             if ($p.ExitCode -ne 0 -or !(Test-Path "$root/gui-smoke.txt")) { throw "GUI smoke failed: $($p.ExitCode)" }
             Write-Host "Native Win32 window and asynchronous create-file smoke passed"
           } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
