@@ -1,5 +1,7 @@
 //! File Studio core: real filesystem operations, independent of GUI/plugins.
 #![deny(unsafe_op_in_unsafe_fn)]
+pub mod session;
+pub mod platform;
 use std::{ffi::{OsStr, OsString}, fs, io, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::SystemTime};
 
 fn invalid(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, msg) }
@@ -16,6 +18,7 @@ pub struct Entry {
     pub size: Option<u64>,
     pub modified: Option<SystemTime>,
     pub readonly: bool,
+    pub hidden: bool,
 }
 fn is_link(m: &fs::Metadata) -> bool {
     #[cfg(windows)] {
@@ -33,7 +36,12 @@ pub fn properties(path: &Path) -> io::Result<Entry> {
     let k = kind(&m);
     Ok(Entry { path: path.to_owned(), name: path.file_name().unwrap_or(path.as_os_str()).to_owned(),
         kind: k, size: (k == Kind::File).then_some(m.len()), modified: m.modified().ok(),
-        readonly: m.permissions().readonly() })
+        readonly: m.permissions().readonly(), hidden: hidden(path,&m) })
+}
+
+fn hidden(path:&Path,m:&fs::Metadata)->bool {
+    #[cfg(windows)] { use std::os::windows::fs::MetadataExt; let _=path; m.file_attributes() & 2 != 0 }
+    #[cfg(not(windows))] { let _=m; path.file_name().is_some_and(|n|n.to_string_lossy().starts_with('.')) }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +67,10 @@ pub fn list(path: &Path, sort: Sort, descending: bool, filter: Option<&str>) -> 
             if filter.as_ref().is_none_or(|f| e.name.to_string_lossy().to_lowercase().contains(f)) { result.push(e); }
         }
     }
+    sort_entries(&mut result,sort,descending);
+    Ok(result)
+}
+pub fn sort_entries(result:&mut [Entry],sort:Sort,descending:bool) {
     result.sort_by(|a,b| {
         let d = (a.kind != Kind::Directory).cmp(&(b.kind != Kind::Directory));
         if d != std::cmp::Ordering::Equal { return d; }
@@ -70,7 +82,6 @@ pub fn list(path: &Path, sort: Sort, descending: bool, filter: Option<&str>) -> 
         }.then_with(|| a.name.cmp(&b.name));
         if descending { v.reverse() } else { v }
     });
-    Ok(result)
 }
 
 /// Portable Windows-compatible leaf-name policy; never treats a name as a path.
@@ -109,6 +120,7 @@ fn absent(path: &Path) -> io::Result<()> {
 }
 fn source(path: &Path) -> io::Result<(PathBuf, Kind)> {
     let name = path.file_name().ok_or_else(|| invalid("root is not an operation target"))?;
+    validate_name(name)?;
     let parent = parent_of(path)?.canonicalize()?;
     let full = parent.join(name);
     let k = kind(&fs::symlink_metadata(&full)?);
@@ -163,8 +175,26 @@ pub fn move_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
     let (src,k) = source(src)?;
     let dst = target(dst)?;
     check_pair(&src,k,&dst)?;
-    publish(&src,&dst)?;
-    Ok(dst)
+    match publish(&src,&dst) {
+        Ok(()) => Ok(dst),
+        Err(e) if is_cross_volume(&e) => {
+            // A verified copy is published first. Recoverable deletion only: never
+            // silently destroy the source after an incomplete or unsupported move.
+            #[cfg(windows)] {
+                platform::can_recycle(&src)?;
+                copy_path(&src,&dst)?;
+                verify_tree(&src,&dst).map_err(|e| io::Error::other(format!("destination retained; source retained: verification failed: {e}")))?;
+                recycle(&src).map_err(|e| io::Error::other(format!("destination retained; source recycling not confirmed: {e}")))?;
+                Ok(dst)
+            }
+            #[cfg(not(windows))] { Err(e) }
+        }
+        Err(e) => Err(e),
+    }
+}
+fn is_cross_volume(e:&io::Error)->bool {
+    #[cfg(windows)] { e.raw_os_error()==Some(17) }
+    #[cfg(not(windows))] { e.raw_os_error()==Some(18) }
 }
 pub fn rename(path: &Path, new_name: &OsStr) -> io::Result<PathBuf> {
     validate_name(new_name)?;
@@ -190,10 +220,14 @@ fn stage(parent: &Path) -> io::Result<Stage> {
 fn copy_node(src: &Path, dst: &Path) -> io::Result<()> {
     match kind(&fs::symlink_metadata(src)?) {
         Kind::File => {
-            let mut input = fs::File::open(src)?;
-            let mut output = fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
-            io::copy(&mut input,&mut output)?;
-            output.sync_all()?;
+            // Destination is under an exclusively created staging directory.
+            // std::fs::copy uses the native Windows copy implementation.
+            let before=fs::symlink_metadata(src)?;
+            let len=fs::copy(src,dst)?;
+            let after=fs::symlink_metadata(src)?;
+            if len!=before.len() || before.len()!=after.len() || before.modified().ok()!=after.modified().ok() || kind(&after)!=Kind::File {
+                return Err(io::Error::other("source changed during copy"));
+            }
         }
         Kind::Directory => {
             fs::create_dir(dst)?;
@@ -243,15 +277,58 @@ pub fn delete_permanent(path: &Path, recursive: bool) -> io::Result<()> {
         _ => Err(unsupported("unsupported deletion target")),
     }
 }
-pub fn recycle(_: &Path) -> io::Result<()> {
-    Err(unsupported("system recycle bin adapter not implemented; use explicit permanent deletion only"))
+pub fn recycle(path: &Path) -> io::Result<()> {
+    let (src,_) = source(path)?;
+    platform::recycle(&src)
+}
+
+/// Check the regular-file contents and directory structure. This is not an ACL,
+/// alternate-stream or adversarial concurrent-mutation proof.
+pub fn verify_tree(src:&Path,dst:&Path)->io::Result<()> {
+    use std::io::Read;
+    let a=fs::symlink_metadata(src)?;
+    let b=fs::symlink_metadata(dst)?;
+    if kind(&a)!=kind(&b) {return Err(io::Error::other("type mismatch"));}
+    match kind(&a) {
+        Kind::File => {
+            if a.len()!=b.len(){return Err(io::Error::other("length mismatch"));}
+            let mut x=fs::File::open(src)?;let mut y=fs::File::open(dst)?;
+            let mut p=vec![0u8;128*1024];let mut q=vec![0u8;128*1024];
+            let mut remaining=a.len();
+            while remaining>0 {let n=remaining.min(p.len() as u64) as usize;x.read_exact(&mut p[..n])?;y.read_exact(&mut q[..n])?;if p[..n]!=q[..n]{return Err(io::Error::other("content mismatch"));}remaining-=n as u64;}
+            if x.read(&mut p[..1])?!=0 || y.read(&mut q[..1])?!=0 || a.modified().ok()!=fs::metadata(src)?.modified().ok(){return Err(io::Error::other("file changed during verification"));}
+        }
+        Kind::Directory => {
+            let mut names=fs::read_dir(src)?.map(|e|e.map(|x|x.file_name())).collect::<io::Result<Vec<_>>>()?;
+            let mut dest=fs::read_dir(dst)?.map(|e|e.map(|x|x.file_name())).collect::<io::Result<Vec<_>>>()?;
+            names.sort();dest.sort();if names!=dest{return Err(io::Error::other("directory contents mismatch"));}
+            for n in names { verify_tree(&src.join(&n),&dst.join(n))?; }
+        }
+        _=>return Err(unsupported("cannot verify links or special files")),
+    }
+    Ok(())
+}
+/// Create a directory and move explicitly selected immediate children to it.
+/// Failures are per-item and reported without destroying data.
+pub fn group_into_directory(parent:&Path,name:&OsStr,paths:&[PathBuf])->io::Result<Vec<(PathBuf,io::Result<PathBuf>)>>{
+    validate_name(name)?;
+    let parent=parent.canonicalize()?;
+    let mut items=Vec::new();
+    for p in paths {
+        let (p,_)=source(p)?;
+        if !p.parent().is_some_and(|x|path_eq(x,&parent)){return Err(invalid("selection must belong to current directory"));}
+        if !items.iter().any(|x:&PathBuf|path_eq(x,&p)){items.push(p);}
+    }
+    if items.is_empty(){return Err(invalid("empty selection"));}
+    let dst=create_directory(&parent.join(name))?;
+    Ok(items.into_iter().map(|p|{let r=move_path(&p,&dst.join(p.file_name().unwrap()));(p,r)}).collect())
 }
 #[cfg(windows)]
 pub fn open(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name="shell32")]
     extern "system" { fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize; }
-    let p = path.canonicalize()?;
+    let p = platform::shell_path(&path.canonicalize()?);
     let p: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
     let op: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
     // SAFETY: null optional pointers; live, terminated operation/path buffers.
@@ -276,6 +353,8 @@ impl Navigator {
         Ok(p)
     }
     pub fn current(&self) -> &Path { &self.current }
+    pub fn can_back(&self)->bool{!self.back.is_empty()}
+    pub fn can_forward(&self)->bool{!self.forward.is_empty()}
     pub fn navigate(&mut self, path: &Path) -> io::Result<()> {
         let p = Self::directory(&self.current.join(path))?;
         if !path_eq(&p,&self.current) {
@@ -320,6 +399,8 @@ impl Clipboard {
         }
         Ok(Self { mode, paths: normalized })
     }
+    pub fn paths(&self)->&[PathBuf]{&self.paths}
+    pub fn mode(&self)->ClipboardMode{self.mode}
     pub fn paste(&mut self, dir: &Path) -> Vec<(PathBuf,io::Result<PathBuf>)> {
         let mut results = Vec::new();
         let mut pending = Vec::new();

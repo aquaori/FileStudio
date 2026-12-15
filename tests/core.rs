@@ -41,7 +41,7 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
 }
 #[test] fn delete_requires_explicit_path_and_recursion() {
     let t=Temp::new(); create_directory(&t.p("sub")).unwrap(); fs::write(t.p("sub/a"),b"x").unwrap();
-    assert!(recycle(&t.p("sub")).is_err()); assert!(t.p("sub/a").exists());
+    assert!(recycle(&t.p("missing")).is_err()); assert!(t.p("sub/a").exists());
     assert!(delete_permanent(&t.p("sub"),false).is_err());
     delete_permanent(&t.p("sub"),true).unwrap(); assert!(!t.p("sub").exists());
     assert!(delete_permanent(Path::new("/"),true).is_err());
@@ -68,3 +68,22 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     assert!(delete_permanent(&t.p("src"),true).is_err());
     assert!(t.p("outside").exists());
 }
+
+#[test] fn verify_and_group(){
+    let t=Temp::new();fs::write(t.p("a.txt"),b"abc").unwrap();fs::write(t.p("b.txt"),b"xyz").unwrap();
+    copy_path(&t.p("a.txt"),&t.p("copy")).unwrap();verify_tree(&t.p("a.txt"),&t.p("copy")).unwrap();
+    fs::write(t.p("copy"),b"def").unwrap();assert!(verify_tree(&t.p("a.txt"),&t.p("copy")).is_err());
+    let result=group_into_directory(&t.0,OsStr::new("group"),&[t.p("a.txt"),t.p("b.txt")]).unwrap();
+    assert!(result.iter().all(|(_,r)|r.is_ok()));assert_eq!(fs::read(t.p("group/b.txt")).unwrap(),b"xyz");
+}
+#[test] fn selection_restore_and_tabs(){
+    use file_studio::session::*;
+    let t=Temp::new();create_directory(&t.p("sub")).unwrap();fs::write(t.p("a.txt"),b"a").unwrap();fs::write(t.p("b.txt"),b"b").unwrap();
+    let entries=list(&t.0,Sort::Name,false,None).unwrap();
+    let mut s=Selection::default();s.set(entries.iter().map(|e|e.path.clone()));s.set(Vec::new());assert_eq!(s.restore(&entries),0);assert_eq!(s.current().len(),3);
+    let mut tabs=Tabs::new(&t.0).unwrap();tabs.current_mut().state.filter="a".into();
+    tabs.current_mut().change(|n|n.navigate(Path::new("sub"))).unwrap();assert!(tabs.current().state.filter.is_empty());
+    tabs.current_mut().change(|n|n.back()).unwrap();assert_eq!(tabs.current().state.filter,"a");
+    tabs.add(&t.p("sub")).unwrap();tabs.current_mut().pinned=true;assert!(tabs.close(1,false).is_err());tabs.close(1,true).unwrap();assert!(tabs.restore());assert!(tabs.current().pinned);
+}
+#[test] fn volume_and_locations_query(){assert!(!file_studio::platform::volumes().unwrap().is_empty());let _=file_studio::platform::locations();}

@@ -48,7 +48,10 @@ jobs:
             & $exe stat "$root/moved.txt"; if ($LASTEXITCODE) { throw "stat failed" }
             if ((Get-Content "$root/moved.txt") -ne "File Studio") { throw "copy mismatch" }
             & $exe copy "$root/source/test.txt" "$root/moved.txt"; if ($LASTEXITCODE -eq 0) { throw "overwrite accepted" }
-            & $exe recycle "$root/moved.txt"; if ($LASTEXITCODE -eq 0 -or !(Test-Path "$root/moved.txt")) { throw "unexpected recycle behavior" }
+            & $exe recycle "$root/missing.txt"; if ($LASTEXITCODE -eq 0 -or !(Test-Path "$root/moved.txt")) { throw "unexpected recycle behavior" }
+            & $exe verify "$root/source/test.txt" "$root/moved.txt"; if ($LASTEXITCODE) { throw "verify failed" }
+            & $exe volumes; if ($LASTEXITCODE) { throw "volumes failed" }
+            & $exe locations; if ($LASTEXITCODE) { throw "locations failed" }
             & $exe delete-permanent "$root/moved.txt" --confirm; if ($LASTEXITCODE -or (Test-Path "$root/moved.txt")) { throw "delete failed" }
             Write-Host "Windows executable smoke passed"
           } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

@@ -1,0 +1,187 @@
+//! Windows platform integration; safe failure on unsupported systems.
+use std::{io,path::{Path,PathBuf},ffi::OsString};
+#[derive(Debug,Clone)]
+pub struct Volume {pub root:PathBuf,pub free:Option<u64>,pub total:Option<u64>}
+#[derive(Debug,Clone)]
+pub struct Location {pub label:&'static str,pub path:PathBuf}
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::{ffi::{c_void,OsStr},os::windows::ffi::{OsStrExt,OsStringExt},ptr};
+    #[repr(C)]
+    #[derive(Clone,Copy)]
+    struct Guid {a:u32,b:u16,c:u16,d:[u8;8]}
+    const fn guid(a:u32,b:u16,c:u16,d:[u8;8])->Guid {Guid{a,b,c,d}}
+    const CLSID_FILEOP:Guid=guid(0x3ad05575,0x8857,0x4850,[0x92,0x77,0x11,0xb8,0x5b,0xdb,0x8e,0x09]);
+    const IID_FILEOP:Guid=guid(0x947aab5f,0x0a5c,0x4c13,[0xb4,0xd6,0x4b,0xf7,0x83,0x6f,0xc9,0xf8]);
+    const IID_SHELLITEM:Guid=guid(0x43826d1e,0xe718,0x42ee,[0xbc,0x55,0xa1,0xe2,0x61,0xc3,0x7b,0xfe]);
+    type Raw=*mut c_void;
+    #[link(name="ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved:Raw,mode:u32)->i32;
+        fn CoUninitialize();
+        fn CoCreateInstance(clsid:*const Guid,outer:Raw,context:u32,iid:*const Guid,obj:*mut Raw)->i32;
+        fn CoTaskMemFree(p:Raw);
+    }
+    #[repr(C)]
+    struct RecycleInfo {size:u32,bytes:i64,items:i64}
+    #[link(name="shell32")]
+    extern "system" {
+        fn SHCreateItemFromParsingName(path:*const u16,ctx:Raw,iid:*const Guid,obj:*mut Raw)->i32;
+        fn SHQueryRecycleBinW(root:*const u16,info:*mut RecycleInfo)->i32;
+        fn SHGetKnownFolderPath(id:*const Guid,flags:u32,token:Raw,path:*mut *mut u16)->i32;
+        fn DragQueryFileW(h:Raw,index:u32,out:*mut u16,n:u32)->u32;
+    }
+    #[link(name="kernel32")]
+    extern "system" {
+        fn GetLogicalDrives()->u32;
+        fn GetDriveTypeW(root:*const u16)->u32;
+        fn GetDiskFreeSpaceExW(root:*const u16,available:*mut u64,total:*mut u64,free:*mut u64)->i32;
+        fn GlobalAlloc(flags:u32,bytes:usize)->Raw;
+        fn GlobalLock(handle:Raw)->Raw;
+        fn GlobalUnlock(handle:Raw)->i32;
+        fn GlobalFree(handle:Raw)->Raw;
+        fn GlobalSize(handle:Raw)->usize;
+    }
+    #[link(name="user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd:isize)->i32;
+        fn CloseClipboard()->i32;
+        fn EmptyClipboard()->i32;
+        fn SetClipboardData(format:u32,handle:Raw)->Raw;
+        fn GetClipboardData(format:u32)->Raw;
+        fn RegisterClipboardFormatW(name:*const u16)->u32;
+    }
+    fn wide(p:&OsStr)->Vec<u16>{p.encode_wide().chain(Some(0)).collect()}
+    fn hr(h:i32)->io::Result<()> {if h<0{Err(io::Error::other(format!("Windows Shell HRESULT 0x{:08x}",h as u32)))}else{Ok(())}}
+    struct Com;
+    impl Com {fn init()->io::Result<Self>{hr(unsafe{CoInitializeEx(ptr::null_mut(),2)})?;Ok(Self)}}
+    impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize()}}}
+    struct Obj(Raw);
+    impl Obj {fn v(&self)->*const usize{unsafe{*(self.0 as *const *const usize)}}}
+    impl Drop for Obj{fn drop(&mut self){if !self.0.is_null(){unsafe{let f:extern "system" fn(Raw)->u32=std::mem::transmute(*self.v().add(2));f(self.0);}}}}
+    pub fn shell_path(p:&Path)->PathBuf{
+        let raw:Vec<u16>=p.as_os_str().encode_wide().collect();
+        let unc:Vec<u16>=r"\\?\UNC\".encode_utf16().collect();
+        let verb:Vec<u16>=r"\\?\".encode_utf16().collect();
+        if raw.starts_with(&unc){let mut b=vec![92,92];b.extend_from_slice(&raw[unc.len()..]);PathBuf::from(OsString::from_wide(&b))}
+        else if raw.starts_with(&verb){PathBuf::from(OsString::from_wide(&raw[verb.len()..]))}
+        else {p.to_owned()}
+    }
+    pub fn can_recycle(path:&Path)->io::Result<()>{
+        let p=shell_path(path);
+        let s:Vec<u16>=p.as_os_str().encode_wide().collect();
+        if s.len()<3 || s[1]!=58 || s[2]!=92 {return Err(super::super::unsupported("recycle is limited to local fixed drives"));}
+        let root=[s[0],58,92,0];
+        if unsafe{GetDriveTypeW(root.as_ptr())}!=3{return Err(super::super::unsupported("this drive is not a fixed local disk"));}
+        let mut info=RecycleInfo{size:std::mem::size_of::<RecycleInfo>() as u32,bytes:0,items:0};
+        hr(unsafe{SHQueryRecycleBinW(root.as_ptr(),&mut info)})
+    }
+    pub fn recycle(path:&Path)->io::Result<()>{
+        can_recycle(path)?;
+        // Dedicated STA call context; no permanent-delete fallback. FOFX_RECYCLEONDELETE
+        // explicitly requests recycling; keep the OS's destructive confirmation UI enabled.
+        let _com=Com::init()?;
+        let mut op=ptr::null_mut();hr(unsafe{CoCreateInstance(&CLSID_FILEOP,ptr::null_mut(),1,&IID_FILEOP,&mut op)})?;
+        if op.is_null(){return Err(io::Error::other("null FileOperation"));}
+        let op=Obj(op);
+        let mut item=ptr::null_mut();let path_w=wide(shell_path(path).as_os_str());
+        hr(unsafe{SHCreateItemFromParsingName(path_w.as_ptr(),ptr::null_mut(),&IID_SHELLITEM,&mut item)})?;
+        if item.is_null(){return Err(io::Error::other("null ShellItem"));}
+        let item=Obj(item);
+        unsafe {
+            let flags:extern "system" fn(Raw,u32)->i32=std::mem::transmute(*op.v().add(5));
+            let delete:extern "system" fn(Raw,Raw,Raw)->i32=std::mem::transmute(*op.v().add(18));
+            let perform:extern "system" fn(Raw)->i32=std::mem::transmute(*op.v().add(21));
+            let aborted:extern "system" fn(Raw,*mut i32)->i32=std::mem::transmute(*op.v().add(22));
+            // ALLOWUNDO, WANTNUKEWARNING, NOERRORUI, RECYCLEONDELETE, EARLYFAILURE.
+            hr(flags(op.0,0x0040|0x4000|0x0400|0x00080000|0x00100000))?;
+            hr(delete(op.0,item.0,ptr::null_mut()))?;
+            hr(perform(op.0))?;
+            let mut cancelled=0;hr(aborted(op.0,&mut cancelled))?;
+            if cancelled!=0{return Err(io::Error::other("recycle cancelled or failed"));}
+        }
+        match std::fs::symlink_metadata(path){Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),_=>Err(io::Error::other("recycling not confirmed; source remains or could not be checked"))}
+    }
+    pub fn volumes()->io::Result<Vec<Volume>>{
+        let mask=unsafe{GetLogicalDrives()};if mask==0{return Err(io::Error::last_os_error());}
+        Ok((0..26).filter(|i|mask&(1<<i)!=0).map(|i| {
+            let root=format!("{}:\\",(b'A'+i as u8) as char);
+            // Avoid querying capacity on network/removable drives in the startup path.
+            let w=wide(OsStr::new(&root));let mut available=0;let mut total=0;
+            let success=unsafe{GetDriveTypeW(w.as_ptr())==3 && GetDiskFreeSpaceExW(w.as_ptr(),&mut available,&mut total,ptr::null_mut())!=0};
+            Volume{root:PathBuf::from(root),free:success.then_some(available),total:success.then_some(total)}
+        }).collect())
+    }
+    pub fn locations()->Vec<Location>{
+        let folders=[
+            ("Home",guid(0x5e6c858f,0x0e22,0x4760,[0x9a,0xfe,0xea,0x33,0x17,0xb6,0x71,0x73])),
+            ("Desktop",guid(0xb4bfcc3a,0xdb2c,0x424c,[0xb0,0x29,0x7f,0xe9,0x9a,0x87,0xc6,0x41])),
+            ("Downloads",guid(0x374de290,0x123f,0x4565,[0x91,0x64,0x39,0xc4,0x92,0x5e,0x46,0x7b])),
+            ("Documents",guid(0xfdd39ad0,0x238f,0x46af,[0xad,0xb4,0x6c,0x85,0x48,0x03,0x69,0xc7])),
+            ("Pictures",guid(0x33e28130,0x4e1e,0x4676,[0x83,0x5a,0x98,0x39,0x5c,0x3b,0xc3,0xbb])),
+            ("Videos",guid(0x18989b1d,0x99b5,0x455b,[0x84,0x1c,0xab,0x7c,0x74,0xe4,0xdd,0xfc])),
+        ];
+        folders.into_iter().filter_map(|(label,id)|unsafe{
+            let mut p=ptr::null_mut();let result=SHGetKnownFolderPath(&id,0x4000,ptr::null_mut(),&mut p);
+            if p.is_null(){return None;} let mut n=0;while *p.add(n)!=0{n+=1;}
+            let path=PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(p,n)));CoTaskMemFree(p.cast());
+            (result>=0).then_some(Location{label,path})
+        }).collect()
+    }
+    struct Clip;
+    impl Clip{fn open(hwnd:isize)->io::Result<Self>{if unsafe{OpenClipboard(hwnd)}==0{Err(io::Error::last_os_error())}else{Ok(Self)}}}
+    impl Drop for Clip{fn drop(&mut self){unsafe{CloseClipboard();}}}
+    struct Mem(Raw);
+    impl Drop for Mem{fn drop(&mut self){if !self.0.is_null(){unsafe{GlobalFree(self.0);}}}}
+    fn buffer(bytes:&[u8])->io::Result<Mem>{
+        let h=unsafe{GlobalAlloc(2,bytes.len())};if h.is_null(){return Err(io::Error::last_os_error());}
+        let m=Mem(h);let p=unsafe{GlobalLock(h)};if p.is_null(){return Err(io::Error::last_os_error());}
+        unsafe{ptr::copy_nonoverlapping(bytes.as_ptr(),p.cast(),bytes.len());GlobalUnlock(h);}
+        Ok(m)
+    }
+    fn set(format:u32,mut mem:Mem)->io::Result<()>{if unsafe{SetClipboardData(format,mem.0)}.is_null(){Err(io::Error::last_os_error())}else{mem.0=ptr::null_mut();Ok(())}}
+    fn effect_format()->io::Result<u32>{let w=wide(OsStr::new("Preferred DropEffect"));let n=unsafe{RegisterClipboardFormatW(w.as_ptr())};if n==0{Err(io::Error::last_os_error())}else{Ok(n)}}
+    pub fn write_clipboard(hwnd:isize,paths:&[PathBuf],cut:bool)->io::Result<()>{
+        if paths.is_empty(){return Err(super::super::invalid("empty clipboard"));}
+        // DROPFILES header: pFiles=20, POINT=(0,0), fNC=0, fWide=1.
+        let mut data=vec![0u8;20];data[0]=20;data[16]=1;
+        for p in paths{let p=shell_path(&p.canonicalize()?);for c in wide(p.as_os_str()){data.extend_from_slice(&c.to_le_bytes());}}
+        data.extend_from_slice(&[0,0]);
+        let files=buffer(&data)?;let mode=buffer(&(if cut{2u32}else{1u32}).to_le_bytes())?;let fmt=effect_format()?;
+        let _clip=Clip::open(hwnd)?;if unsafe{EmptyClipboard()}==0{return Err(io::Error::last_os_error());}
+        // Put the preferred effect first: on partial failure there is no file list.
+        set(fmt,mode)?;set(15,files)
+    }
+    pub fn write_text(hwnd:isize,text:&OsStr)->io::Result<()>{
+        let bytes=wide(text).iter().flat_map(|c|c.to_le_bytes()).collect::<Vec<_>>();let m=buffer(&bytes)?;
+        let _clip=Clip::open(hwnd)?;if unsafe{EmptyClipboard()}==0{return Err(io::Error::last_os_error());}set(13,m)
+    }
+    /// Reads a CF_HDROP handle owned by the caller/clipboard. Never frees it.
+    pub fn drop_paths(handle:isize)->io::Result<Vec<PathBuf>>{
+        let h=handle as Raw;if h.is_null(){return Err(super::super::invalid("null drop handle"));}
+        let count=unsafe{DragQueryFileW(h,u32::MAX,ptr::null_mut(),0)};
+        if count>100_000{return Err(super::super::invalid("file drop too large"));}
+        let mut paths=Vec::with_capacity(count as usize);
+        for i in 0..count {let n=unsafe{DragQueryFileW(h,i,ptr::null_mut(),0)};if n==0||n>32768{return Err(super::super::invalid("invalid drop path"));}
+            let mut w=vec![0u16;n as usize+1];let got=unsafe{DragQueryFileW(h,i,w.as_mut_ptr(),n+1)};if got!=n{return Err(io::Error::other("drop path changed"));}
+            paths.push(PathBuf::from(OsString::from_wide(&w[..n as usize])));
+        }Ok(paths)
+    }
+    pub fn read_clipboard(hwnd:isize)->io::Result<(Vec<PathBuf>,bool)>{
+        let _clip=Clip::open(hwnd)?;let h=unsafe{GetClipboardData(15)};
+        if h.is_null(){return Err(super::super::unsupported("clipboard has no file list"));}
+        let paths=drop_paths(h as isize)?;
+        let mode=unsafe{GetClipboardData(effect_format()?)};
+        let cut=if mode.is_null()||unsafe{GlobalSize(mode)}<4{false}else{let p=unsafe{GlobalLock(mode)};if p.is_null(){false}else{let v=unsafe{ptr::read_unaligned(p.cast::<u32>())};unsafe{GlobalUnlock(mode);} v==2}};
+        Ok((paths,cut))
+    }
+}
+#[cfg(windows)]
+pub use win::*;
+#[cfg(not(windows))]
+pub fn recycle(_: &Path)->io::Result<()>{Err(super::unsupported("system recycle adapter is Windows-only"))}
+#[cfg(not(windows))]
+pub fn volumes()->io::Result<Vec<Volume>>{Ok(vec![Volume{root:PathBuf::from("/"),free:None,total:None}])}
+#[cfg(not(windows))]
+pub fn locations()->Vec<Location>{let mut out=Vec::new();if let Some(home)=std::env::var_os("HOME"){let home=PathBuf::from(home);out.push(Location{label:"Home",path:home.clone()});for label in ["Desktop","Downloads","Documents","Pictures","Videos"]{let p=home.join(label);if p.is_dir(){out.push(Location{label,path:p});}}}out}

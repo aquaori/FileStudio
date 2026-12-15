@@ -6,7 +6,7 @@ fn run(a: &[OsString]) -> io::Result<()> {
     let arg = |i: usize| a.get(i).map(Path::new).ok_or_else(invalid);
     let cmd = a.first().and_then(|x| x.to_str()).unwrap_or("--help");
     match cmd {
-        "--help" | "help" => println!("File Studio core 0.1.0\nlist [path] [filter] | stat PATH | mkdir PATH | touch PATH\ncopy SRC DST | move SRC DST | rename PATH NAME | open PATH\nrecycle PATH (not yet available) | delete-permanent PATH --confirm [--recursive]"),
+        "--help" | "help" => println!("File Studio core 0.1.0\nlist [path] [filter] | stat PATH | mkdir PATH | touch PATH\ncopy SRC DST | move SRC DST | rename PATH NAME | open PATH\nvolumes | locations | verify SRC DST | recycle PATH | delete-permanent PATH --confirm [--recursive]"),
         "list" if a.len() <= 3 => {
             let path = a.get(1).map(Path::new).unwrap_or(Path::new("."));
             let filter = a.get(2).and_then(|v| v.to_str());
@@ -20,6 +20,9 @@ fn run(a: &[OsString]) -> io::Result<()> {
         "rename" if a.len()==3 => println!("{:?}",core::rename(arg(1)?,&a[2])?),
         "open" if a.len()==2 => core::open(arg(1)?)?,
         "recycle" if a.len()==2 => core::recycle(arg(1)?)?,
+        "volumes" if a.len()==1 => for v in core::platform::volumes()?{println!("{:?}",v);},
+        "locations" if a.len()==1 => for v in core::platform::locations(){println!("{:?}",v);},
+        "verify" if a.len()==3 => core::verify_tree(arg(1)?,arg(2)?)?,
         "delete-permanent" if (a.len()==3 || a.len()==4) && a[2]=="--confirm" && (a.len()==3 || a[3]=="--recursive") => core::delete_permanent(arg(1)?,a.len()==4)?,
         _ => return Err(invalid()),
     }
