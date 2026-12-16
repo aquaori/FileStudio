@@ -257,9 +257,8 @@ mod win{
         }
         fn begin_name(&mut self,id:u16)->io::Result<()>{
             self.ready()?;
-            self.pending_name=Some(id);
             let initial=if id==RENAME{self.one()?.file_name().unwrap_or(OsStr::new("")).to_owned()}else{OsString::new()};
-            set(self.c.name,&initial);self.layout();unsafe{SetFocus(self.c.name);};send(self.c.name,0xb1,0,-1);
+            self.pending_name=Some(id);set(self.c.name,&initial);self.layout();unsafe{SetFocus(self.c.name);};send(self.c.name,0xb1,0,-1);
             self.status(match id{NEWFILE=>"Enter a file name including its extension",NEWDIR=>"Enter a folder name",RENAME=>"Enter a new name",_=>"Enter a folder name for the selected items"});
             Ok(())
         }
@@ -320,7 +319,7 @@ mod win{
             if self.picker.is_some()&&!matches!(id,BACK|FORWARD|UP|REFRESH|GO|LOC|OPEN|NEWFILE|NEWDIR|VIEW|CONFIRM_NAME|CANCEL_NAME|PICK_OK|PICK_CANCEL|HIDDEN|SORT|PROPS){return Err(io::Error::other("action is unavailable in picker mode"));}
             if matches!(id,NEWFILE|NEWDIR|RENAME|GROUP)&&self.pending_name.is_none()&&text(self.c.name).is_empty(){return self.begin_name(id);}
             match id{
-                CONFIRM_NAME=>{if let Some(action)=self.pending_name.take(){let result=self.command(action);if result.is_err(){self.pending_name=Some(action);self.layout();return result;}set(self.c.name,OsStr::new(""));self.layout();}}
+                CONFIRM_NAME=>{if let Some(action)=self.pending_name.take(){if text(self.c.name).is_empty(){self.pending_name=Some(action);return Err(io::Error::other("Name cannot be empty"));}let result=self.command(action);if result.is_err(){self.pending_name=Some(action);self.layout();return result;}set(self.c.name,OsStr::new(""));self.layout();}}
                 CANCEL_NAME=>{self.pending_name=None;set(self.c.name,OsStr::new(""));self.layout();}
                 PICK_OK=>self.pick()?,
                 PICK_CANCEL=>{self.picker_exit=1;unsafe{DestroyWindow(self.hwnd);}},
@@ -480,6 +479,7 @@ mod win{
                 WM_TIMER=>{app.poll();true}
                 WM_COMMAND=>{let id=(a&0xffff) as u16;let code=(a>>16) as u16;
                     if id==FILTER&&code==0x300{app.filter_pending=true;}
+                    else if matches!(id,NEWFILE|NEWDIR|RENAME|GROUP)&&code==0{if let Err(e)=app.begin_name(id){app.error(e);}}
                     else if (id==TAB&&code==1)||(id==LOC&&code==2)||(id>=101&&id!=TAB&&id!=LOC&&id!=ADDRESS&&id!=NAME&&id!=FILTER&&id!=LIST&&id!=LIST2&&code==0){if let Err(e)=app.command(id){app.error(e);}}
                     true
                 }
@@ -571,7 +571,8 @@ mod win{
         let mut args=std::env::args_os().skip(1).collect::<Vec<_>>();
         let test=args.first().is_some_and(|a|a=="--self-test");
         let capture=args.first().is_some_and(|a|a=="--capture");
-        let capture_dir=if capture&&args.len()>=3{Some(PathBuf::from(args.remove(1)))}else{None};
+        if capture&&args.len()<3{return 2;}
+        let capture_dir=if capture{Some(PathBuf::from(args.remove(1)))}else{None};
         if capture{args.remove(0);}
         let picker=if args.first().is_some_and(|a|a=="--picker"){
             match Picker::parse(&args[1..]){Ok(p)=>Some(p),Err(e)=>{if capture{return 2;}msg(0,"File Studio Picker",&e.to_string(),0x10);return 2;}}
@@ -592,7 +593,7 @@ mod win{
         APP.with(|a|*a.borrow_mut()=Some(app));
         trace("controls and workers initialized");
         if test{let ok=self_test(hwnd,&start);trace(if ok{"GUI smoke passed"}else{"GUI smoke failed"});return if ok{0}else{6};}
-        if let Some(dir)=capture_dir{return match capture_scenarios(hwnd,&start,&dir){Ok(())=>{trace("capture passed");0},Err(e)=>{trace(&format!("capture failed: {e}"));8}};}
+        if let Some(dir)=capture_dir.as_ref(){return match capture_scenarios(hwnd,&start,dir){Ok(())=>{trace("capture passed");0},Err(e)=>{trace(&format!("capture failed: {e}"));8}};}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);let mut m:Msg=std::mem::zeroed();loop{let r=GetMessageW(&mut m,0,0,0);if r<=0{return if r<0{7}else if picking{APP.with(|a|a.borrow().as_ref().map_or(1,|a|a.picker_exit))}else{m.wparam as i32};}
             let handled=APP.with(|a|a.try_borrow_mut().ok().and_then(|mut x|x.as_mut().map(|x|x.keyboard(&m))).unwrap_or(false));
             if !handled&&IsDialogMessageW(hwnd,&mut m)==0{TranslateMessage(&m);DispatchMessageW(&m);}
