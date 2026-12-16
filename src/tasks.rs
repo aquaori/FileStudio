@@ -1,4 +1,5 @@
 //! Shared basic operation plans, per-item results, bounded history and conservative undo.
+pub mod journal;
 use crate::{self as core,Kind};
 use std::{collections::VecDeque,fs,io,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicBool,Ordering}},time::SystemTime};
 
@@ -26,7 +27,7 @@ trait CanonicalParent { fn canonicalize_parent_only(&self)->io::Result<PathBuf>;
 impl CanonicalParent for PathBuf{fn canonicalize_parent_only(&self)->io::Result<PathBuf>{let name=self.file_name().ok_or_else(||core::invalid("root cannot be mutated"))?;Ok(core::parent_of(self)?.canonicalize()?.join(name))}}
 #[derive(Debug,Clone)]pub struct Record {
     pub when:SystemTime,pub action:Action,pub source:PathBuf,pub target:Option<PathBuf>,
-    pub result:Result<(),String>,pub before:Option<Stamp>,pub after:Option<Stamp>,pub reversible:bool,pub intent:Intent
+    pub result:Result<(),String>,pub before:Option<Stamp>,pub after:Option<Stamp>,pub reversible:bool,pub intent:Intent,pub warning:Option<String>
 }
 impl Record{
     pub fn undo_plan(&self)->io::Result<Plan>{
@@ -89,7 +90,7 @@ pub fn run_observed(plan:Plan,observer:&mut dyn core::CopyObserver)->Record{
         Action::Move=>plan.expected.as_ref().zip(after.as_ref()).is_some_and(|(a,b)|a.id==b.id),
         _=>false,
     };
-    Record{when:SystemTime::now(),action:plan.action,source:plan.source,target,result:result.map(|_|()).map_err(|e|e.to_string()),before:plan.expected,after,reversible,intent:plan.intent}
+    Record{when:SystemTime::now(),action:plan.action,source:plan.source,target,result:result.map(|_|()).map_err(|e|e.to_string()),before:plan.expected,after,reversible,intent:plan.intent,warning:None}
 }
 #[derive(Debug,Default)]pub struct History{records:VecDeque<Record>,active:VecDeque<Record>,redo:Vec<Record>}
 impl History {
@@ -103,6 +104,8 @@ impl History {
         while self.active.len()>512{self.active.pop_front();}if self.redo.len()>512{self.redo.remove(0);}
     }
     pub fn records(&self)->&VecDeque<Record>{&self.records}
+    pub fn import_inspection_records(&mut self,records:Vec<Record>){for mut r in records{r.reversible=false;self.records.push_back(r);}while self.records.len()>512{self.records.pop_front();}}
+    pub fn clear(&mut self){self.records.clear();self.active.clear();self.redo.clear();}
     pub fn undo_last(&self)->io::Result<Plan>{self.active.back().ok_or_else(||core::invalid("no completed operation"))?.undo_plan()}
     pub fn redo_last(&self)->io::Result<Plan>{
         let orig=self.redo.last().ok_or_else(||core::invalid("nothing to redo"))?;
@@ -127,7 +130,10 @@ pub fn run_batch(plans:Vec<Plan>,cancel:&Cancel,mut emit:impl FnMut(usize,Record
 pub fn run_batch_guarded(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,mut emit:impl FnMut(usize,Record))->usize{
     run_batch_observed(plans,cancel,guard_creation,&mut emit,|_,_|{})
 }
-pub fn run_batch_observed(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,mut emit:impl FnMut(usize,Record),mut progress:impl FnMut(u64,u64))->usize{
+pub fn run_batch_observed(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,emit:impl FnMut(usize,Record),progress:impl FnMut(u64,u64))->usize{
+    run_batch_journaled(plans,cancel,guard_creation,None,emit,progress)
+}
+pub fn run_batch_journaled(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,journal:Option<&journal::Journal>,mut emit:impl FnMut(usize,Record),mut progress:impl FnMut(u64,u64))->usize{
     struct Observer<'a,F>{cancel:&'a Cancel,report:&'a mut F,last:std::time::Instant}
     impl<F:FnMut(u64,u64)>core::CopyObserver for Observer<'_,F>{
         fn cancelled(&self)->bool{self.cancel.requested()}
@@ -137,7 +143,13 @@ pub fn run_batch_observed(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,mut
     let mut completed=0;
     for p in plans {
         if cancel.requested(){break;}
-        let r=run_observed(p,&mut observer);completed+=1;
+        let r=if let Some(j)=journal{
+            match j.begin(&p){
+                Ok(ticket)=>{let mut r=run_observed(p,&mut observer);if let Err(e)=j.finish(ticket,&r){r.warning=Some(format!("Filesystem operation completed with result shown; journal completion failed: {e}. Inspect recovery before retrying."));}r}
+                Err(e)=>Record{when:SystemTime::now(),action:p.action,source:p.source,target:p.target,result:Err(format!("operation blocked: cannot write recovery intent: {e}")),before:p.expected,after:None,reversible:false,intent:p.intent,warning:None}
+            }
+        }else{run_observed(p,&mut observer)};
+        completed+=1;
         let abort=guard_creation&&completed==1&&(r.action!=Action::CreateDir||r.result.is_err());
         emit(completed,r);
         if abort{break;}

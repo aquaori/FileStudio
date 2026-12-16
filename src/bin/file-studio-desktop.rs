@@ -27,7 +27,7 @@ mod win{
     const DELETE:u16=126;const PERMANENT:u16=127;const OPEN:u16=128;const PROPS:u16=129;const PATHCOPY:u16=130;
     const GROUP:u16=131;const UNDO:u16=132;const HISTORY:u16=133;const HIDDEN:u16=134;const RESTORESEL:u16=135;
     const SORT:u16=136;const VIEW:u16=137;const CANCEL:u16=138;const NEW_WINDOW:u16=139;
-    const VIEW_COLUMNS:u16=181;const VIEW_GALLERY:u16=182;const QUICK_LOOK:u16=183;const MILLER1:u16=184;const MILLER2:u16=185;const HOME:u16=163;const PIN_PLACE:u16=164;const UNPIN_PLACE:u16=165;const RECENT_TOGGLE:u16=166;const RECENT_CLEAR:u16=167;const START_HOME:u16=168;const START_CURRENT:u16=169;const START_LAST:u16=170;const SHAPE_EXPLORER:u16=171;const SHAPE_FINDER:u16=172;const SHAPE_STUDIO:u16=173;const PATH_MENU:u16=174;const SELECT_PATTERN:u16=175;const PATH_NAME:u16=176;const PATH_REL:u16=177;const VIEW_DETAILS:u16=178;const VIEW_LIST:u16=179;const VIEW_GRID:u16=180;const MORE:u16=158;const CONFIRM_NAME:u16=159;const CANCEL_NAME:u16=160;const PICK_OK:u16=161;const PICK_CANCEL:u16=162;const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
+    const RECOVERY:u16=186;const CLEAR_HISTORY:u16=187;const VIEW_COLUMNS:u16=181;const VIEW_GALLERY:u16=182;const QUICK_LOOK:u16=183;const MILLER1:u16=184;const MILLER2:u16=185;const HOME:u16=163;const PIN_PLACE:u16=164;const UNPIN_PLACE:u16=165;const RECENT_TOGGLE:u16=166;const RECENT_CLEAR:u16=167;const START_HOME:u16=168;const START_CURRENT:u16=169;const START_LAST:u16=170;const SHAPE_EXPLORER:u16=171;const SHAPE_FINDER:u16=172;const SHAPE_STUDIO:u16=173;const PATH_MENU:u16=174;const SELECT_PATTERN:u16=175;const PATH_NAME:u16=176;const PATH_REL:u16=177;const VIEW_DETAILS:u16=178;const VIEW_LIST:u16=179;const VIEW_GRID:u16=180;const MORE:u16=158;const CONFIRM_NAME:u16=159;const CANCEL_NAME:u16=160;const PICK_OK:u16=161;const PICK_CANCEL:u16=162;const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
     #[repr(C)]struct Point{x:i32,y:i32}
     #[repr(C)]struct Rect{left:i32,top:i32,right:i32,bottom:i32}
     #[repr(C)]struct Msg{hwnd:H,message:u32,wparam:W,lparam:L,time:u32,pt:Point,private:u32}
@@ -124,7 +124,7 @@ mod win{
     enum TaskEvent{Item(usize,Record),Progress(u64,u64),Done(usize,usize)}
     struct Work{plans:Vec<Plan>,cancel:Cancel,guard_creation:bool}
     struct Worker{tx:Sender<Work>,rx:Receiver<TaskEvent>}
-    impl Worker{fn new()->Self{let (tx,requests)=mpsc::channel::<Work>();let (events,rx)=mpsc::channel();std::thread::spawn(move||while let Ok(w)=requests.recv(){let total=w.plans.len();let n=core::tasks::run_batch_observed(w.plans,&w.cancel,w.guard_creation,|n,r|{let _=events.send(TaskEvent::Item(n,r));},|b,t|{let _=events.send(TaskEvent::Progress(b,t));});if events.send(TaskEvent::Done(n,total)).is_err(){break;}});Self{tx,rx}}}
+    impl Worker{fn new(journal:Option<core::tasks::journal::Journal>)->Self{let (tx,requests)=mpsc::channel::<Work>();let (events,rx)=mpsc::channel();std::thread::spawn(move||while let Ok(w)=requests.recv(){let total=w.plans.len();let n=core::tasks::run_batch_journaled(w.plans,&w.cancel,w.guard_creation,journal.as_ref(),|n,r|{let _=events.send(TaskEvent::Item(n,r));},|b,t|{let _=events.send(TaskEvent::Progress(b,t));});if events.send(TaskEvent::Done(n,total)).is_err(){break;}});Self{tx,rx}}}
     struct Controls{tabs:H,address:H,filter:H,name:H,locations:H,list:H,status:H,buttons:Vec<(u16,H)>}
     struct OtherPane{list:H,tabs:Tabs,entries:Rc<Vec<Entry>>,browser:Browser,seq:u64,loaded:bool,loading:bool,error:Option<String>}
     impl OtherPane{
@@ -140,7 +140,7 @@ mod win{
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,journal:Option<core::tasks::journal::Journal>,
     }
     impl App{
         fn new(hwnd:H,start:&Path,self_test:bool,picker:Option<Picker>,explicit_start:bool)->io::Result<Self>{
@@ -183,7 +183,11 @@ mod win{
             let prefs=prefs_path.as_ref().and_then(|p|Preferences::load(p).ok()).unwrap_or_default();
             let persist_session=session_path.as_ref().is_some_and(|p|p.is_file());
             let tabs=if persist_session&&prefs.startup==Startup::LastSession&&!explicit_start{session_path.as_ref().and_then(|p|Tabs::load(p).ok()).unwrap_or(Tabs::new(start)?)}else{Tabs::new(start)?};
-            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,picker,picker_exit:1,pending_name:None,prefs,prefs_path,home:false,explicit_start,miller:Vec::new(),miller_controls,miller_labels,preview_image,preview_label,preview_text,preview_bitmap:None,preview_path:None,preview_worker:None,preview_gen:0,thumbnail_worker:None,thumbnail_gen:0,thumb_path:None,quick_look:false};
+            let journal=if picker.is_some(){None}else if self_test{Some(core::tasks::journal::Journal::new(start.join(".filestudio-test-journal")))}else{prefs_path.as_ref().and_then(|p|p.parent()).map(|p|core::tasks::journal::Journal::new(p.join("journal")))};
+            let mut history=History::default();let mut unresolved=0usize;
+            if let Some(j)=&journal{if let Ok(recovery)=j.load(){unresolved=recovery.pending.len()+recovery.unreadable;history.import_inspection_records(recovery.records);}}
+            let worker=Worker::new(journal.clone());
+            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker,seq:0,loaded:false,loading:false,history,cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,picker,picker_exit:1,pending_name:None,prefs,prefs_path,home:false,explicit_start,miller:Vec::new(),miller_controls,miller_labels,preview_image,preview_label,preview_text,preview_bitmap:None,preview_path:None,preview_worker:None,preview_gen:0,thumbnail_worker:None,thumbnail_gen:0,thumb_path:None,quick_look:false,journal};
             if let Some(p)=&app.picker{
                 set(app.button(PICK_OK),OsStr::new(p.label()));
                 if p.mode==PickerMode::Save{set(app.c.name,&p.default_name);}
@@ -191,6 +195,7 @@ mod win{
             }
             app.rebuild_locations();app.tab_labels();app.layout();
             if !self_test&&!explicit_start&&app.picker.is_none()&&app.prefs.startup==Startup::Home{app.show_home();}else{if !self_test&&!explicit_start&&app.prefs.startup==Startup::Folder{if let Some(p)=app.prefs.startup_folder.clone(){app.browse(Nav::To(p));}else{app.browse(Nav::Refresh);}}else{app.browse(Nav::Refresh);}}unsafe{DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,40,0);}
+            if unresolved>0{app.completion_feedback=Some(format!("{unresolved} unresolved recovery record(s). Open More > Recovery before repeating operations."));}
             Ok(app)
         }
         fn button(&self,id:u16)->H{self.c.buttons.iter().find(|(i,_)|*i==id).unwrap().1}
@@ -493,7 +498,7 @@ mod win{
                 PICK_CANCEL=>{self.picker_exit=1;unsafe{DestroyWindow(self.hwnd);}},
                 MORE=>{
                     let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
-                    for (id,label) in [(NEWFILE,"New empty file"),(OPEN,"Open"),(OPEN_WITH,"Open with…"),(GROUP,"New folder with selection"),(PERMANENT,"Delete permanently…"),(PROPS,"Properties"),(PATHCOPY,"Copy full path"),(UNDO,"Undo"),(REDO,"Redo"),(HISTORY,"Operation history"),(RESTORESEL,"Restore selection"),(RESTORETAB,"Restore tab"),(NEW_WINDOW,"New window"),(PIN_PLACE,"Pin current folder"),(UNPIN_PLACE,"Remove favorite"),(PATH_NAME,"Copy file names"),(PATH_REL,"Copy relative paths"),(SELECT_PATTERN,"Select by pattern in filter"),(TO_OTHER_COPY,"Copy to other pane"),(TO_OTHER_MOVE,"Move to other pane"),(SETTINGS,"Settings")]{
+                    for (id,label) in [(NEWFILE,"New empty file"),(OPEN,"Open"),(OPEN_WITH,"Open with…"),(GROUP,"New folder with selection"),(PERMANENT,"Delete permanently…"),(PROPS,"Properties"),(PATHCOPY,"Copy full path"),(UNDO,"Undo"),(REDO,"Redo"),(HISTORY,"Operation history"),(RECOVERY,"Recovery records"),(RESTORESEL,"Restore selection"),(RESTORETAB,"Restore tab"),(NEW_WINDOW,"New window"),(PIN_PLACE,"Pin current folder"),(UNPIN_PLACE,"Remove favorite"),(PATH_NAME,"Copy file names"),(PATH_REL,"Copy relative paths"),(SELECT_PATTERN,"Select by pattern in filter"),(TO_OTHER_COPY,"Copy to other pane"),(TO_OTHER_MOVE,"Move to other pane"),(SETTINGS,"Settings")]{
                         if matches!(id,TO_OTHER_COPY|TO_OTHER_MOVE)&&self.other.is_none(){continue;}
                         unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
                     }
@@ -540,6 +545,20 @@ mod win{
                 PATHCOPY=>{let paths=self.current_paths();if paths.is_empty(){return Err(io::Error::other("Select items first"));}let mut s=OsString::new();for (i,p) in paths.iter().enumerate(){if i!=0{s.push("\r\n");}s.push(core::platform::shell_path(p).as_os_str());}core::platform::write_text(self.hwnd,&s)?;}
                 UNDO=>{self.ready()?;let p=self.history.undo_last()?;if msg(self.hwnd,"Undo",&format!("Undo last operation on {}?",p.source.display()),0x24)==6{self.start(vec![p])?;}}
                 REDO=>{self.ready()?;let p=self.history.redo_last()?;if msg(self.hwnd,"Redo",&format!("Redo {:?} on {}?",p.action,p.source.display()),0x24)==6{self.start(vec![p])?;}}
+                RECOVERY=>{
+                    let j=self.journal.as_ref().ok_or_else(||io::Error::other("Recovery journal unavailable"))?;
+                    let recovery=j.load()?;
+                    let mut s=format!("{} unresolved operation(s), {} unreadable record(s).\nNo operation is replayed automatically.\n\n",recovery.pending.len(),recovery.unreadable);
+                    for p in recovery.pending.iter().take(15){s.push_str(&p.inspect());s.push_str("\n\n");}
+                    s.push_str(&format!("Local recovery journal: {}",j.root().display()));
+                    msg(self.hwnd,"Recovery records",&s,0x40);
+                }
+                CLEAR_HISTORY=>{
+                    if self.cancel.is_some(){return Err(io::Error::other("Wait for file task first"));}
+                    if msg(self.hwnd,"Clear history","Clear completed local operation records? Unresolved recovery records and actual files will be preserved.",0x24)==6{
+                        if let Some(j)=&self.journal{j.clear_completed()?;}self.history.clear();self.status("Completed operation history cleared");
+                    }
+                }
                 HISTORY=>{let s=self.history.records().iter().rev().take(30).map(|r|format!("{:?} {} {}: {}",r.action,r.source.display(),r.target.as_ref().map(|p|p.display().to_string()).unwrap_or_default(),r.result.as_ref().map(|_|"OK").unwrap_or_else(|e|e.as_str()))).collect::<Vec<_>>().join("\n");msg(self.hwnd,"Operation history",if s.is_empty(){"No operations yet"}else{&s},0x40);}
                 HIDDEN=>{self.capture();let state=&mut self.tabs.current_mut().state;state.show_hidden=!state.show_hidden;self.render();}
                 RESTORESEL=>{self.capture();let missing=self.tabs.current_mut().selection.restore(&self.entries);self.render();self.status(&format!("Restored previous selection; {missing} unavailable"));}
@@ -567,7 +586,7 @@ mod win{
                 }
                 SETTINGS=>{
                     let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
-                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension"),(REDO,"Redo last operation"),(SWAP_PANES,"Swap panes"),(SPLIT_ORIENTATION,"Toggle split direction"),(SHAPE_EXPLORER,"Explorer shape"),(SHAPE_FINDER,"Finder shape"),(SHAPE_STUDIO,"Studio shape"),(START_HOME,"Start at home"),(START_CURRENT,"Start at current folder"),(START_LAST,"Start at last session"),(RECENT_TOGGLE,if self.prefs.remember_recent{"Disable recent history"}else{"Enable recent history"}),(RECENT_CLEAR,"Clear recent history")]{
+                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension"),(REDO,"Redo last operation"),(SWAP_PANES,"Swap panes"),(SPLIT_ORIENTATION,"Toggle split direction"),(SHAPE_EXPLORER,"Explorer shape"),(SHAPE_FINDER,"Finder shape"),(SHAPE_STUDIO,"Studio shape"),(START_HOME,"Start at home"),(START_CURRENT,"Start at current folder"),(START_LAST,"Start at last session"),(RECENT_TOGGLE,if self.prefs.remember_recent{"Disable recent history"}else{"Enable recent history"}),(RECENT_CLEAR,"Clear recent history"),(CLEAR_HISTORY,"Clear completed operation history")]{
                         unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
                     }
                     let mut p=Point{x:0,y:0};unsafe{GetCursorPos(&mut p);}
@@ -604,7 +623,7 @@ mod win{
             if self.filter_pending&&self.loaded{self.filter_pending=false;self.capture();self.tabs.current_mut().state.filter=text(self.c.filter).to_string_lossy().into_owned();self.render();}
             while let Ok(event)=self.worker.rx.try_recv(){match event{
                 TaskEvent::Progress(b,t)=>{self.status(&format!("Copying current file: {} / {}",format_size(Some(b)),format_size(Some(t))));}
-                TaskEvent::Item(n,r)=>{if let Err(e)=&r.result{self.task_failed+=1;self.task_error=Some(e.clone());}else{self.task_succeeded.push(r.source.clone());}self.history.push(r);self.status(&format!("Task {n}/{} • {} failed",self.task_total,self.task_failed));}
+                TaskEvent::Item(n,r)=>{if let Some(w)=&r.warning{self.task_error=Some(w.clone());}if let Err(e)=&r.result{self.task_failed+=1;self.task_error=Some(e.clone());}else{self.task_succeeded.push(r.source.clone());}self.history.push(r);self.status(&format!("Task {n}/{} • {} failed",self.task_total,self.task_failed));}
                 TaskEvent::Done(n,total)=>{
                     self.cancel=None;self.layout();
                     if let Some((sequence,paths))=self.task_cut.take(){
@@ -760,15 +779,18 @@ mod win{
             APP.with(|a|a.borrow_mut().as_mut().unwrap().command(VIEW_GRID))?;
             super::win_capture::capture(hwnd,&output.join("04-grid.bmp"))?;
             APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.command(SHAPE_FINDER)?;a.browse(Nav::To(root.join("Design")));Ok::<(),io::Error>(())})?;
-            wait(&|a|a.loaded&&!a.loading&&a.miller.iter().all(|c|c.loaded))?;
+            wait(&|a|a.loaded&&!a.loading)?;
+            APP.with(|a|a.borrow_mut().as_mut().unwrap().command(VIEW_COLUMNS))?;
+            wait(&|a|a.loaded&&!a.loading&&!a.miller.is_empty()&&a.miller.iter().all(|c|c.loaded))?;
             super::win_capture::capture(hwnd,&output.join("05-finder.bmp"))?;
             APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.browse(Nav::To(root.join("Photos")));Ok::<(),io::Error>(())})?;
             wait(&|a|a.loaded&&!a.loading)?;
             APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.command(VIEW_GALLERY)?;let idx=visible_entries(a.c.list).iter().position(|e|e.path.extension().is_some_and(|x|x=="png")).unwrap_or(0);set_selected(a.c.list,idx as i32,LV_SELECTED|LV_FOCUSED);a.preview_tick();Ok::<(),io::Error>(())})?;
-            wait(&|a|a.preview_bitmap.is_some())?;
+            wait(&|a|a.preview_bitmap.is_some()&&a.entries.iter().filter(|e|e.path.extension().is_some_and(|x|x=="png")).all(|e|super::win_visual::has_thumbnail(&e.path)))?;
             super::win_capture::capture(hwnd,&output.join("06-gallery.bmp"))?;
             APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.command(SHAPE_STUDIO)?;a.command(VIEW_DETAILS)?;a.browse(Nav::To(root.to_owned()));Ok::<(),io::Error>(())})?;
             wait(&|a|a.loaded&&!a.loading)?;
+            APP.with(|a|a.borrow_mut().as_mut().unwrap().command(VIEW_DETAILS))?;
             APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();set_selected(a.c.list,0,LV_SELECTED|LV_FOCUSED);a.layout();});
             super::win_capture::capture(hwnd,&output.join("07-studio.bmp"))?;
             APP.with(|a|a.borrow_mut().as_mut().unwrap().show_home());

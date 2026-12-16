@@ -122,9 +122,11 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path target/release/file-studio-desktop.exe).Path
-          $root = Join-Path $env:RUNNER_TEMP "FileStudio-Demo"
+          $root = Join-Path $env:RUNNER_TEMP "FileStudio-Demo\Projects\Launch"
           $out = Join-Path $PWD "ui-captures"
           New-Item -ItemType Directory -Path $root,$out -Force | Out-Null
+          foreach ($sibling in @("Research","Archive","Reference")) { New-Item -ItemType Directory -Path (Join-Path (Split-Path $root) $sibling) -Force | Out-Null }
+          foreach ($sibling in @("Work","Personal","Resources")) { New-Item -ItemType Directory -Path (Join-Path (Split-Path (Split-Path $root)) $sibling) -Force | Out-Null }
           foreach ($folder in @("Design","Documents","Development","Assets","Archive","Photos")) {
             New-Item -ItemType Directory -Path (Join-Path $root $folder) -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $root "$folder\README.txt") -Value "File Studio demo"

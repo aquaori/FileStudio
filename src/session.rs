@@ -27,7 +27,8 @@ impl Tab{
         let old=self.nav.current().to_owned();self.state.selected=self.selection.current.clone();self.states.insert(old.clone(),self.state.clone());
         self.order.retain(|p|p!=&old);self.order.push_back(old);
         while self.order.len()>128{if let Some(p)=self.order.pop_front(){self.states.remove(&p);}}
-        self.nav=nav;self.state=self.states.get(self.nav.current()).cloned().unwrap_or_default();
+        let inherited_view=self.state.view;
+        self.nav=nav;self.state=self.states.get(self.nav.current()).cloned().unwrap_or_else(||DirectoryState{view:inherited_view,..DirectoryState::default()});
         self.selection=Selection::default();self.selection.set(self.state.selected.clone());Ok(())
     }
 }

@@ -195,3 +195,31 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     assert!(glob_match("资*.txt","资料.TXT"));assert!(glob_match("??.TXT","资料.txt"));assert!(!glob_match("*.png","资料.TXT"));
     assert_eq!(matching_paths(&list(&t.0,Sort::Name,false,None).unwrap(),"*.txt").len(),1);
 }
+
+#[test]fn journal_durable_intent_and_recovery(){
+    use file_studio::tasks::{*,journal::*};
+    let t=Temp::new();let j=Journal::new(t.p("journal"));
+    fs::write(t.p("a"),b"source").unwrap();
+    let p=Plan::existing(Action::Move,t.p("a"),Some(t.p("b"))).unwrap();
+    let ticket=j.begin(&p).unwrap();
+    let recovery=j.load().unwrap();assert_eq!(recovery.pending.len(),1);assert!(recovery.records.is_empty());
+    assert!(t.p("a").exists());assert!(!t.p("b").exists());assert!(recovery.pending[0].inspect().contains("Source: present"));
+    let r=run(p);assert!(r.result.is_ok());j.finish(ticket,&r).unwrap();
+    let recovery=j.load().unwrap();assert!(recovery.pending.is_empty());assert_eq!(recovery.records.len(),1);
+    assert!(!recovery.records[0].reversible);assert_eq!(recovery.records[0].target.as_ref().unwrap(),&t.p("b").canonicalize().unwrap());
+    let _unfinished=j.begin(&Plan::create(t.p("never"),false)).unwrap();
+    assert_eq!(j.clear_completed().unwrap(),1);assert_eq!(j.load().unwrap().pending.len(),1);
+    assert!(!t.p("never").exists());
+    let blocked=Journal::new(t.p("not-a-directory"));fs::write(blocked.root(),b"unavailable").unwrap();
+    let n=run_batch_journaled(vec![Plan::create(t.p("blocked"),false)],&Cancel::default(),false,Some(&blocked),|_,r|assert!(r.result.is_err()),|_,_|{});
+    assert_eq!(n,1);assert!(!t.p("blocked").exists());
+}
+#[test]fn new_directories_inherit_view_but_restore_explicit_state(){
+    use file_studio::session::*;
+    let t=Temp::new();create_directory(&t.p("a")).unwrap();create_directory(&t.p("b")).unwrap();
+    let mut tabs=Tabs::new(&t.0).unwrap();tabs.current_mut().state.view=View::Columns;
+    tabs.current_mut().change(|n|n.navigate(Path::new("a"))).unwrap();assert_eq!(tabs.current().state.view,View::Columns);
+    tabs.current_mut().state.view=View::Grid;
+    tabs.current_mut().change(|n|n.navigate(Path::new("../b"))).unwrap();assert_eq!(tabs.current().state.view,View::Grid);
+    tabs.current_mut().change(|n|n.back()).unwrap();assert_eq!(tabs.current().state.view,View::Grid);
+}

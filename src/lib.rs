@@ -358,6 +358,7 @@ pub fn copy_path_observed(src:&Path,dst:&Path,observer:&mut dyn CopyObserver)->i
     check_pair(&src,k,&dst)?;
     let stage = stage(parent_of(&dst)?)?;
     let payload = stage.0.join("payload");
+    tasks::journal::stage_marker(&stage.0,&src,&dst)?;
     let result=(||{copy_node(&src,&payload,observer)?;check_cancel(observer)?;publish(&payload,&dst)})();
     if let Err(e)=result{if let Err(cleanup)=stage.cleanup(){return Err(io::Error::other(format!("{e}; staging cleanup failed ({cleanup}); staging retained at {}",stage.0.display())));}return Err(e);}
     Ok(dst)
