@@ -117,6 +117,47 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $root,$dst -Recurse -Force -ErrorAction SilentlyContinue
           }
+      - name: Capture actual Windows UI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/file-studio-desktop.exe).Path
+          $root = Join-Path $env:RUNNER_TEMP "FileStudio-Demo"
+          $out = Join-Path $PWD "ui-captures"
+          New-Item -ItemType Directory -Path $root,$out -Force | Out-Null
+          foreach ($folder in @("Design","Documents","Development","Assets","Archive","Photos")) {
+            New-Item -ItemType Directory -Path (Join-Path $root $folder) -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $root "$folder\README.txt") -Value "File Studio demo"
+          }
+          foreach ($file in @("Product brief.txt","Project plan.csv","Reference notes.md","Meeting notes.txt","Roadmap.json","Budget.csv","Readme.md")) {
+            Set-Content -LiteralPath (Join-Path $root $file) -Value "Demo data"
+          }
+          function Capture-Window([string]$Arguments) {
+            $p = Start-Process -FilePath $exe -ArgumentList $Arguments -PassThru
+            if (!$p.WaitForExit(45000)) { $p.Kill(); throw "Capture timeout" }
+            if (Test-Path "$out/capture.log") { Get-Content "$out/capture.log" }
+            if ($p.ExitCode) { throw "Capture failed: $($p.ExitCode)" }
+          }
+          Capture-Window ('--capture "' + $out + '" "' + $root + '"')
+          foreach ($mode in @("open","save","folder","path")) {
+            $args = '--capture "' + $out + '" --picker ' + $mode + ' "' + $root + '" "' + (Join-Path $root "picker-$mode.json") + '"'
+            if ($mode -eq "save") { $args += ' --ext txt --name "Draft.txt"' }
+            Capture-Window $args
+          }
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem -LiteralPath $out -Filter *.bmp | ForEach-Object {
+            $bitmap = [System.Drawing.Bitmap]::FromFile($_.FullName)
+            try { $bitmap.Save([IO.Path]::ChangeExtension($_.FullName,'.png'),[System.Drawing.Imaging.ImageFormat]::Png) }
+            finally { $bitmap.Dispose() }
+            Remove-Item -LiteralPath $_.FullName
+          }
+          if (@(Get-ChildItem -LiteralPath $out -Filter *.png).Count -ne 7) { throw "Missing UI evidence" }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-ui-captures
+          path: ui-captures/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: file-studio-core-${{ matrix.os }}

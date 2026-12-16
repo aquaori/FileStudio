@@ -160,3 +160,25 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     assert!(observer.seen);assert!(!dest.exists());assert_eq!(fs::metadata(&src).unwrap().len(),8*1024*1024);
     assert!(!fs::read_dir(&t.0).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".filestudio-stage-")));
 }
+
+#[test]fn picker_modes_and_no_implicit_write(){
+    use file_studio::picker::*;
+    let t=Temp::new();let existing=t.p("资料.txt");fs::write(&existing,b"existing").unwrap();
+    create_directory(&t.p("folder")).unwrap();
+    let result=t.p("result.json");
+    let args=vec!["save".into(),t.0.clone().into_os_string(),result.clone().into_os_string(),"--ext".into(),"txt".into()];
+    let request=Request::parse(&args).unwrap();
+    let s=request.choose(&t.0,&[],OsStr::new("资料")).unwrap();assert!(s.existing_save_target);
+    assert_eq!(s.paths[0],existing.canonicalize().unwrap());
+    assert_eq!(fs::read(&existing).unwrap(),b"existing");
+    assert!(request.choose(&t.0,&[],OsStr::new("../bad")).is_err());
+    assert!(request.choose(&t.0,&[],OsStr::new("wrong.pdf")).is_err());
+    let new=request.choose(&t.0,&[],OsStr::new("new")).unwrap();assert!(!new.existing_save_target);
+    assert!(!t.p("new.txt").exists());request.write_result(&new).unwrap();assert!(request.write_result(&new).is_err());
+    assert!(fs::read_to_string(&result).unwrap().contains("new.txt"));
+    let mut open=request.clone();open.mode=Mode::Open;open.multiple=true;
+    assert!(open.choose(&t.0,&[existing.clone()],OsStr::new("")).is_ok());
+    assert!(open.choose(&t.0,&[t.p("folder")],OsStr::new("")).is_err());
+    open.mode=Mode::Folder;open.multiple=false;
+    assert_eq!(open.choose(&t.0,&[],OsStr::new("")).unwrap().paths[0],t.0.canonicalize().unwrap());
+}
