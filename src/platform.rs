@@ -53,6 +53,7 @@ mod win {
         fn FindFirstStreamW(path:*const u16,level:i32,data:*mut StreamData,flags:u32)->Raw;
         fn FindNextStreamW(handle:Raw,data:*mut StreamData)->i32;
         fn FindClose(handle:Raw)->i32;
+        fn CopyFileExW(src:*const u16,dst:*const u16,progress:Option<extern "system" fn(i64,i64,i64,i64,u32,u32,Raw,Raw,Raw)->u32>,data:Raw,cancel:*mut i32,flags:u32)->i32;
         fn GetLogicalDrives()->u32;
         fn GetDriveTypeW(root:*const u16)->u32;
         fn GetDiskFreeSpaceExW(root:*const u16,available:*mut u64,total:*mut u64,free:*mut u64)->i32;
@@ -149,10 +150,25 @@ mod win {
         }
         result.sort();Ok(result)
     }
-    pub fn verify_streams(src:&Path,dst:&Path,p:&mut[u8],q:&mut[u8])->io::Result<()>{
+    struct CopyContext<'a>{observer:&'a mut dyn super::super::CopyObserver}
+    extern "system" fn copy_progress(total:i64,done:i64,_stream:i64,_stream_done:i64,_num:u32,_reason:u32,_src:Raw,_dst:Raw,data:Raw)->u32{
+        // The callback is synchronous and the context lives through CopyFileExW.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let ctx=unsafe{&mut *(data as *mut CopyContext<'_>)};
+            ctx.observer.progress(done.max(0) as u64,total.max(0) as u64);
+            if ctx.observer.cancelled(){1}else{0}
+        })).unwrap_or(1)
+    }
+    pub fn copy_regular_observed(src:&Path,dst:&Path,observer:&mut dyn super::super::CopyObserver)->io::Result<()>{
+        let src=wide(src.as_os_str());let dst=wide(dst.as_os_str());let mut context=CopyContext{observer};
+        let ok=unsafe{CopyFileExW(src.as_ptr(),dst.as_ptr(),Some(copy_progress),(&mut context as *mut CopyContext<'_>).cast(),ptr::null_mut(),1)};
+        if context.observer.cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"copy cancelled"));}
+        if ok==0{Err(io::Error::last_os_error())}else{Ok(())}
+    }
+    pub fn verify_streams(src:&Path,dst:&Path,p:&mut[u8],q:&mut[u8],observer:&mut dyn super::super::CopyObserver)->io::Result<()>{
         let a=streams(src)?;let b=streams(dst)?;
         if a!=b{return Err(io::Error::other("named data streams differ; source must be retained"));}
-        for (n,len) in a{let mut x=src.as_os_str().to_owned();x.push(&n);let mut y=dst.as_os_str().to_owned();y.push(&n);super::super::verify_bytes(Path::new(&x),Path::new(&y),len,p,q)?;}
+        for (n,len) in a{let mut x=src.as_os_str().to_owned();x.push(&n);let mut y=dst.as_os_str().to_owned();y.push(&n);super::super::verify_bytes(Path::new(&x),Path::new(&y),len,p,q,observer)?;}
         Ok(())
     }
     pub fn identity(path:&Path)->io::Result<(u64,u64)>{

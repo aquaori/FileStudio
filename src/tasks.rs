@@ -50,24 +50,26 @@ impl Record{
         }
     }
 }
-fn execute(p:&Plan)->io::Result<Option<PathBuf>>{
+fn execute(p:&Plan,observer:&mut dyn core::CopyObserver)->io::Result<Option<PathBuf>>{
+    if observer.cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"task cancelled"));}
     if let Some(expected)=&p.expected{if !expected.matches(&p.source){return Err(io::Error::other("source changed since operation was planned"));}}
     let dst=||p.target.as_ref().ok_or_else(||core::invalid("missing destination"));
     match p.action{
         Action::CreateFile=>core::create_file(&p.source).map(Some),
         Action::CreateDir=>core::create_directory(&p.source).map(Some),
-        Action::Copy=>core::copy_path(&p.source,dst()?).map(Some),
-        Action::Move=>core::move_path(&p.source,dst()?).map(Some),
+        Action::Copy=>core::copy_path_observed(&p.source,dst()?,observer).map(Some),
+        Action::Move=>core::move_path_observed(&p.source,dst()?,observer).map(Some),
         Action::Recycle=>core::recycle(&p.source).map(|_|None),
         Action::PermanentDelete=>core::delete_permanent(&p.source,p.recursive).map(|_|None),
         Action::UndoCopy=>{
             let original=dst()?;
             if !p.reference.as_ref().is_some_and(|s|s.matches(original)){return Err(io::Error::other("original source no longer matches"));}
-            core::verify_tree(original,&p.source)?;
+            core::verify_tree_observed(original,&p.source,observer)?;
+            if observer.cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"undo cancelled"));}
             if !p.expected.as_ref().is_some_and(|s|s.matches(&p.source)){return Err(io::Error::other("copy changed before recycle"));}
             core::recycle(&p.source).map(|_|None)
         }
-        Action::Undo if p.target.is_some()=>core::move_path(&p.source,dst()?).map(Some),
+        Action::Undo if p.target.is_some()=>core::move_path_observed(&p.source,dst()?,observer).map(Some),
         Action::Undo=>{
             let e=core::properties(&p.source)?;
             if e.kind==Kind::Directory && fs::read_dir(&p.source)?.next().is_some(){return Err(io::Error::other("undo refused: nonempty directory"));}
@@ -77,8 +79,9 @@ fn execute(p:&Plan)->io::Result<Option<PathBuf>>{
         }
     }
 }
-pub fn run(plan:Plan)->Record{
-    let result=execute(&plan);
+pub fn run(plan:Plan)->Record{run_observed(plan,&mut core::NoopObserver)}
+pub fn run_observed(plan:Plan,observer:&mut dyn core::CopyObserver)->Record{
+    let result=execute(&plan,observer);
     let target=match &result{Ok(Some(p))=>Some(p.clone()),_=>plan.target.clone()};
     let after=if result.is_ok(){target.as_ref().and_then(|p|Stamp::read(p).ok())}else{None};
     let reversible=after.is_some() && match plan.action{
@@ -122,10 +125,19 @@ pub fn run_batch(plans:Vec<Plan>,cancel:&Cancel,mut emit:impl FnMut(usize,Record
 }
 /// For group operations, a failed initial creation must prevent all dependent moves.
 pub fn run_batch_guarded(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,mut emit:impl FnMut(usize,Record))->usize{
+    run_batch_observed(plans,cancel,guard_creation,&mut emit,|_,_|{})
+}
+pub fn run_batch_observed(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,mut emit:impl FnMut(usize,Record),mut progress:impl FnMut(u64,u64))->usize{
+    struct Observer<'a,F>{cancel:&'a Cancel,report:&'a mut F,last:std::time::Instant}
+    impl<F:FnMut(u64,u64)>core::CopyObserver for Observer<'_,F>{
+        fn cancelled(&self)->bool{self.cancel.requested()}
+        fn progress(&mut self,b:u64,t:u64){if b==t||self.last.elapsed()>=std::time::Duration::from_millis(100){(self.report)(b,t);self.last=std::time::Instant::now();}}
+    }
+    let mut observer=Observer{cancel,report:&mut progress,last:std::time::Instant::now()};
     let mut completed=0;
     for p in plans {
         if cancel.requested(){break;}
-        let r=run(p);completed+=1;
+        let r=run_observed(p,&mut observer);completed+=1;
         let abort=guard_creation&&completed==1&&(r.action!=Action::CreateDir||r.result.is_err());
         emit(completed,r);
         if abort{break;}

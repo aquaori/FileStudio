@@ -176,7 +176,20 @@ fn publish(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(not(any(windows,target_os="linux")))]
 fn publish(_: &Path, _: &Path) -> io::Result<()> { Err(unsupported("atomic no-replace rename not implemented for this platform")) }
 
+pub trait CopyObserver {
+    fn cancelled(&self)->bool {false}
+    fn progress(&mut self,_bytes:u64,_total:u64){}
+}
+pub struct NoopObserver;
+impl CopyObserver for NoopObserver{}
+fn check_cancel(observer:&dyn CopyObserver)->io::Result<()>{
+    if observer.cancelled(){Err(io::Error::new(io::ErrorKind::Interrupted,"operation cancelled"))}else{Ok(())}
+}
 pub fn move_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
+    move_path_observed(src,dst,&mut NoopObserver)
+}
+pub fn move_path_observed(src:&Path,dst:&Path,observer:&mut dyn CopyObserver)->io::Result<PathBuf>{
+    check_cancel(observer)?;
     let (src,k) = source(src)?;
     let dst = target(dst)?;
     #[cfg(windows)]
@@ -213,8 +226,9 @@ pub fn move_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
             #[cfg(windows)] {
                 platform::can_recycle(&src)?;
                 let identity=platform::identity(&src)?;
-                copy_path(&src,&dst)?;
-                verify_tree(&src,&dst).map_err(|e| io::Error::other(format!("destination retained; source retained: verification failed: {e}")))?;
+                copy_path_observed(&src,&dst,observer)?;
+                verify_tree_observed(&src,&dst,observer).map_err(|e| io::Error::other(format!("destination retained; source retained: verification failed: {e}")))?;
+                if observer.cancelled(){return Err(io::Error::other("destination retained; source retained: cancelled before recycling"));}
                 if platform::identity(&src)?!=identity{return Err(io::Error::other("destination retained; source identity changed before recycling"));}
                 recycle(&src).map_err(|e| io::Error::other(format!("destination retained; source recycling not confirmed: {e}")))?;
                 Ok(dst)
@@ -234,15 +248,33 @@ pub fn rename(path: &Path, new_name: &OsStr) -> io::Result<PathBuf> {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Stage(PathBuf);
-impl Drop for Stage {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+struct Stage(PathBuf,(u64,u64));
+impl Stage {
+    fn cleanup(&self)->io::Result<()>{
+        match fs::symlink_metadata(&self.0){
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(()),
+            Err(e)=>return Err(e),
+            Ok(m) if kind(&m)==Kind::Directory&&platform::identity(&self.0)?==self.1=>{},
+            Ok(_)=>return Err(io::Error::other("staging identity changed; refusing cleanup")),
+        }
+        #[cfg(windows)] {
+            // Remove copied read-only attributes only inside the owned staging tree.
+            let mut pending=vec![self.0.clone()];
+            while let Some(p)=pending.pop(){
+                let m=fs::symlink_metadata(&p)?;
+                if kind(&m)==Kind::Directory{for e in fs::read_dir(&p)?{pending.push(e?.path());}}
+                if matches!(kind(&m),Kind::File|Kind::Directory)&&m.permissions().readonly(){let mut perms=m.permissions();perms.set_readonly(false);fs::set_permissions(&p,perms)?;}
+            }
+        }
+        fs::remove_dir_all(&self.0)
+    }
 }
+impl Drop for Stage {fn drop(&mut self){let _=self.cleanup();}}
 fn stage(parent: &Path) -> io::Result<Stage> {
     for _ in 0..128 {
         let p = parent.join(format!(".filestudio-stage-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
         match fs::create_dir(&p) {
-            Ok(()) => return Ok(Stage(p)),
+            Ok(()) => match platform::identity(&p){Ok(id)=>return Ok(Stage(p,id)),Err(e)=>{let _=fs::remove_dir(&p);return Err(e);}},
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -264,16 +296,27 @@ fn preserve_times(path:&Path,meta:&fs::Metadata,directory:bool)->io::Result<()>{
         let _=directory;fs::File::open(path)?.set_times(times)
     }
 }
-fn copy_node(src: &Path, dst: &Path) -> io::Result<()> {
+fn copy_regular_observed(src:&Path,dst:&Path,meta:&fs::Metadata,observer:&mut dyn CopyObserver)->io::Result<u64>{
+    check_cancel(observer)?;
+    #[cfg(windows)] {platform::copy_regular_observed(src,dst,observer)?;Ok(meta.len())}
+    #[cfg(not(windows))] {
+        use std::io::{Read,Write};
+        let mut input=fs::File::open(src)?;let mut out=fs::OpenOptions::new().create_new(true).write(true).open(dst)?;
+        let mut buf=vec![0u8;256*1024];let mut n=0u64;
+        loop{check_cancel(observer)?;let count=input.read(&mut buf)?;if count==0{break;}out.write_all(&buf[..count])?;n+=count as u64;observer.progress(n,meta.len());}
+        check_cancel(observer)?;out.sync_all()?;fs::set_permissions(dst,meta.permissions())?;Ok(n)
+    }
+}
+fn copy_node(src: &Path, dst: &Path,observer:&mut dyn CopyObserver) -> io::Result<()> {
     // Depth-first traversal with explicit frames, not unbounded Rust recursion.
     enum Step { Visit(PathBuf,PathBuf), Directory{source:PathBuf,target:PathBuf,meta:fs::Metadata,children:fs::ReadDir} }
     let mut stack=vec![Step::Visit(src.to_owned(),dst.to_owned())];
-    while let Some(step)=stack.pop(){match step{
+    while let Some(step)=stack.pop(){check_cancel(observer)?;match step{
         Step::Visit(source,target)=>{
             let before=fs::symlink_metadata(&source)?;
             match kind(&before){
                 Kind::File=>{
-                    let len=fs::copy(&source,&target)?;
+                    let len=copy_regular_observed(&source,&target,&before,observer)?;
                     let after=fs::symlink_metadata(&source)?;
                     if len!=before.len()||before.len()!=after.len()||before.modified().ok()!=after.modified().ok()||kind(&after)!=Kind::File{
                         return Err(io::Error::other("source changed during copy"));
@@ -304,15 +347,17 @@ fn copy_node(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 /// Copies regular contents into staging, then publishes without overwrite.
-/// Metadata/ACL/ADS preservation and hostile concurrent modification are not guaranteed yet.
-pub fn copy_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
+/// Full ACL, directory ADS and hostile concurrent modification are not certified.
+pub fn copy_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {copy_path_observed(src,dst,&mut NoopObserver)}
+pub fn copy_path_observed(src:&Path,dst:&Path,observer:&mut dyn CopyObserver)->io::Result<PathBuf>{
+    check_cancel(observer)?;
     let (src,k) = source(src)?;
     let dst = target(dst)?;
     check_pair(&src,k,&dst)?;
     let stage = stage(parent_of(&dst)?)?;
     let payload = stage.0.join("payload");
-    copy_node(&src,&payload)?;
-    publish(&payload,&dst)?;
+    let result=(||{copy_node(&src,&payload,observer)?;check_cancel(observer)?;publish(&payload,&dst)})();
+    if let Err(e)=result{if let Err(cleanup)=stage.cleanup(){return Err(io::Error::other(format!("{e}; staging cleanup failed ({cleanup}); staging retained at {}",stage.0.display())));}return Err(e);}
     Ok(dst)
 }
 
@@ -347,22 +392,25 @@ pub fn recycle(path: &Path) -> io::Result<()> {
 
 /// Check regular file data, directory shape and Windows named data streams.
 /// This is not an ACL or adversarial concurrent-mutation proof.
-fn verify_bytes(src:&Path,dst:&Path,len:u64,p:&mut [u8],q:&mut [u8])->io::Result<()>{
+fn verify_bytes(src:&Path,dst:&Path,len:u64,p:&mut [u8],q:&mut [u8],observer:&mut dyn CopyObserver)->io::Result<()>{
     use std::io::Read;
     let mut x=fs::File::open(src)?;let mut y=fs::File::open(dst)?;let mut remaining=len;
-    while remaining>0{let n=remaining.min(p.len() as u64) as usize;x.read_exact(&mut p[..n])?;y.read_exact(&mut q[..n])?;if p[..n]!=q[..n]{return Err(io::Error::other("content mismatch"));}remaining-=n as u64;}
+    while remaining>0{check_cancel(observer)?;let n=remaining.min(p.len() as u64) as usize;x.read_exact(&mut p[..n])?;y.read_exact(&mut q[..n])?;if p[..n]!=q[..n]{return Err(io::Error::other("content mismatch"));}remaining-=n as u64;}
     if x.read(&mut p[..1])?!=0||y.read(&mut q[..1])?!=0{return Err(io::Error::other("length changed during verification"));}
     Ok(())
 }
-pub fn verify_tree(src:&Path,dst:&Path)->io::Result<()> {
+pub fn verify_tree(src:&Path,dst:&Path)->io::Result<()> {verify_tree_observed(src,dst,&mut NoopObserver)}
+pub fn verify_tree_observed(src:&Path,dst:&Path,observer:&mut dyn CopyObserver)->io::Result<()> {
+    check_cancel(observer)?;
     let mut p=vec![0u8;128*1024];let mut q=vec![0u8;128*1024];let mut pending=vec![(src.to_owned(),dst.to_owned())];
     while let Some((src,dst))=pending.pop(){
+        check_cancel(observer)?;
         let a=fs::symlink_metadata(&src)?;let b=fs::symlink_metadata(&dst)?;
         if kind(&a)!=kind(&b){return Err(io::Error::other("type mismatch"));}
         match kind(&a){
             Kind::File=>{
                 if a.len()!=b.len(){return Err(io::Error::other("length mismatch"));}
-                verify_bytes(&src,&dst,a.len(),&mut p,&mut q)?;
+                verify_bytes(&src,&dst,a.len(),&mut p,&mut q,observer)?;
             }
             Kind::Directory=>{
                 let mut names=fs::read_dir(&src)?.map(|e|e.map(|x|x.file_name())).collect::<io::Result<Vec<_>>>()?;
@@ -372,7 +420,7 @@ pub fn verify_tree(src:&Path,dst:&Path)->io::Result<()> {
             }
             _=>return Err(unsupported("cannot verify links or special files")),
         }
-        #[cfg(windows)] platform::verify_streams(&src,&dst,&mut p,&mut q)?;
+        #[cfg(windows)] platform::verify_streams(&src,&dst,&mut p,&mut q,observer)?;
         let aa=fs::symlink_metadata(&src)?;let bb=fs::symlink_metadata(&dst)?;
         if a.modified().ok()!=aa.modified().ok()||b.modified().ok()!=bb.modified().ok()||a.len()!=aa.len()||b.len()!=bb.len(){return Err(io::Error::other("object changed during verification"));}
     }

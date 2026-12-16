@@ -111,10 +111,10 @@ mod win{
         fn request(&self,tab:usize,model:Tab,nav:Nav)->u64{let seq=self.latest.fetch_add(1,Ordering::AcqRel)+1;let (m,c)=&*self.pending;*m.lock().unwrap()=Some(BrowseReq{seq,tab,model,nav});c.notify_one();seq}
     }
     impl Drop for Browser{fn drop(&mut self){self.stop.store(true,Ordering::Release);self.latest.fetch_add(1,Ordering::AcqRel);let (m,c)=&*self.pending;let _guard=m.lock().unwrap();c.notify_all();}}
-    enum TaskEvent{Item(usize,Record),Done(usize,usize)}
+    enum TaskEvent{Item(usize,Record),Progress(u64,u64),Done(usize,usize)}
     struct Work{plans:Vec<Plan>,cancel:Cancel,guard_creation:bool}
     struct Worker{tx:Sender<Work>,rx:Receiver<TaskEvent>}
-    impl Worker{fn new()->Self{let (tx,requests)=mpsc::channel::<Work>();let (events,rx)=mpsc::channel();std::thread::spawn(move||while let Ok(w)=requests.recv(){let total=w.plans.len();let n=core::tasks::run_batch_guarded(w.plans,&w.cancel,w.guard_creation,|n,r|{let _=events.send(TaskEvent::Item(n,r));});if events.send(TaskEvent::Done(n,total)).is_err(){break;}});Self{tx,rx}}}
+    impl Worker{fn new()->Self{let (tx,requests)=mpsc::channel::<Work>();let (events,rx)=mpsc::channel();std::thread::spawn(move||while let Ok(w)=requests.recv(){let total=w.plans.len();let n=core::tasks::run_batch_observed(w.plans,&w.cancel,w.guard_creation,|n,r|{let _=events.send(TaskEvent::Item(n,r));},|b,t|{let _=events.send(TaskEvent::Progress(b,t));});if events.send(TaskEvent::Done(n,total)).is_err(){break;}});Self{tx,rx}}}
     struct Controls{tabs:H,address:H,filter:H,name:H,locations:H,list:H,status:H,buttons:Vec<(u16,H)>}
     struct OtherPane{list:H,tabs:Tabs,entries:Rc<Vec<Entry>>,browser:Browser,seq:u64,loaded:bool,loading:bool,error:Option<String>}
     impl OtherPane{
@@ -295,7 +295,7 @@ mod win{
                 RESTORESEL=>{self.capture();let missing=self.tabs.current_mut().selection.restore(&self.entries);self.render();self.status(&format!("Restored previous selection; {missing} unavailable"));}
                 SORT=>{let s=self.tabs.current().state.sort;self.sort_by(match s{Sort::Name=>Sort::Size,Sort::Size=>Sort::Modified,Sort::Modified=>Sort::Kind,Sort::Kind=>Sort::Name});}
                 VIEW=>{self.capture();let t=self.tabs.current_mut();t.state.view=if t.state.view==View::Details{View::List}else{View::Details};send(self.c.list,LVM+142,if t.state.view==View::List{3}else{1},0);self.render();}
-                CANCEL=>{if let Some(c)=&self.cancel{c.cancel();self.status("Cancelling after current item...");}}
+                CANCEL=>{if let Some(c)=&self.cancel{c.cancel();self.status("Cancelling... (copy is interruptible; atomic Shell operations may finish)");}}
                 SPLIT=>self.split()?,
                 SWAP_PANES=>{if self.other.is_some(){self.active_first=!self.active_first;self.layout();}},
                 SPLIT_ORIENTATION=>{self.split_stacked=!self.split_stacked;self.layout();}
@@ -340,6 +340,7 @@ mod win{
             let other_changed=self.other.as_mut().is_some_and(|o|o.poll());if other_changed{self.pane_labels();}
             if self.filter_pending&&self.loaded{self.filter_pending=false;self.capture();self.tabs.current_mut().state.filter=text(self.c.filter).to_string_lossy().into_owned();self.render();}
             while let Ok(event)=self.worker.rx.try_recv(){match event{
+                TaskEvent::Progress(b,t)=>{self.status(&format!("Copying current file: {} / {}",format_size(Some(b)),format_size(Some(t))));}
                 TaskEvent::Item(n,r)=>{if let Err(e)=&r.result{self.task_failed+=1;self.task_error=Some(e.clone());}else{self.task_succeeded.push(r.source.clone());}self.history.push(r);self.status(&format!("Task {n}/{} • {} failed",self.task_total,self.task_failed));}
                 TaskEvent::Done(n,total)=>{
                     self.cancel=None;

@@ -147,3 +147,16 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     h.push(run(h.undo_last().unwrap()));assert!(t.p("a").exists());assert!(!t.p("b").exists());
     h.push(run(h.redo_last().unwrap()));assert!(!t.p("a").exists());assert_eq!(fs::read(t.p("b")).unwrap(),b"move");
 }
+
+#[test]fn cancelled_copy_never_publishes_partial_destination(){
+    struct Stop{cancelled:bool,seen:bool}
+    impl file_studio::CopyObserver for Stop{
+        fn cancelled(&self)->bool{self.cancelled}
+        fn progress(&mut self,n:u64,_:u64){if n>0{self.seen=true;self.cancelled=true;}}
+    }
+    let t=Temp::new();let src=t.p("large.bin");fs::write(&src,vec![42u8;8*1024*1024]).unwrap();
+    let dest=t.p("destination.bin");let mut observer=Stop{cancelled:false,seen:false};
+    assert!(file_studio::copy_path_observed(&src,&dest,&mut observer).is_err());
+    assert!(observer.seen);assert!(!dest.exists());assert_eq!(fs::metadata(&src).unwrap().len(),8*1024*1024);
+    assert!(!fs::read_dir(&t.0).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with(".filestudio-stage-")));
+}
