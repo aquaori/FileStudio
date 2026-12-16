@@ -2,6 +2,7 @@
 use std::{io,path::{Path,PathBuf},ffi::OsString};
 #[derive(Debug,Clone)]
 pub struct Volume {pub root:PathBuf,pub free:Option<u64>,pub total:Option<u64>}
+#[derive(Debug,Clone)]pub struct RecycleItem{pub id:OsString,pub original:PathBuf,pub directory:bool,pub deleted:Option<std::time::SystemTime>,pub size:Option<u64>}
 #[derive(Debug,Clone)]
 pub struct Location {pub label:&'static str,pub path:PathBuf}
 #[cfg(windows)]
@@ -29,8 +30,12 @@ mod win {
     struct OpenAsInfo{file:*const u16,class:*const u16,flags:u32}
     #[repr(C)]
     struct RecycleInfo {size:u32,bytes:i64,items:i64}
+    #[repr(C)]struct PropertyKey{fmt:Guid,pid:u32}
+    #[repr(C)]struct InvokeInfo{size:u32,mask:u32,hwnd:isize,verb:*const u8,parameters:*const u8,directory:*const u8,show:i32,hotkey:u32,icon:isize}
+    #[link(name="propsys")]extern "system"{fn PSGetPropertyKeyFromName(name:*const u16,key:*mut PropertyKey)->i32;}
     #[link(name="shell32")]
     extern "system" {
+        fn SHGetKnownFolderItem(id:*const Guid,flags:u32,token:Raw,iid:*const Guid,obj:*mut Raw)->i32;
         fn SHCreateItemFromParsingName(path:*const u16,ctx:Raw,iid:*const Guid,obj:*mut Raw)->i32;
         fn SHQueryRecycleBinW(root:*const u16,info:*mut RecycleInfo)->i32;
         fn SHParseDisplayName(name:*const u16,ctx:Raw,pidl:*mut Raw,mask:u32,out:*mut u32)->i32;
@@ -72,6 +77,8 @@ mod win {
         fn GetClipboardData(format:u32)->Raw;
         fn RegisterClipboardFormatW(name:*const u16)->u32;
         fn GetClipboardSequenceNumber()->u32;
+        fn CreatePopupMenu()->isize;
+        fn DestroyMenu(menu:isize)->i32;
     }
     fn wide(p:&OsStr)->Vec<u16>{p.encode_wide().chain(Some(0)).collect()}
     fn hr(h:i32)->io::Result<()> {if h<0{Err(io::Error::other(format!("Windows Shell HRESULT 0x{:08x}",h as u32)))}else{Ok(())}}
@@ -88,6 +95,120 @@ mod win {
         if raw.starts_with(&unc){let mut b=vec![92,92];b.extend_from_slice(&raw[unc.len()..]);PathBuf::from(OsString::from_wide(&b))}
         else if raw.starts_with(&verb){PathBuf::from(OsString::from_wide(&raw[verb.len()..]))}
         else {p.to_owned()}
+    }
+    const RECYCLE_FOLDER:Guid=guid(0xb7534046,0x3ecb,0x4c18,[0xbe,0x4e,0x64,0xcd,0x4c,0xb7,0xd6,0xac]);
+    const BHID_ENUM:Guid=guid(0x94f60519,0x2850,0x4924,[0xaa,0x5a,0xd1,0x5e,0x84,0x86,0x80,0x39]);
+    const IID_ENUM:Guid=guid(0x70629033,0xe363,0x4a28,[0xa5,0x67,0x0d,0xb7,0x80,0x06,0xe6,0xd7]);
+    const IID_ITEM2:Guid=guid(0x7e9fb0d3,0x919f,0x4307,[0xab,0x2e,0x9b,0x18,0x60,0x31,0x0c,0x93]);
+    const BHID_UI:Guid=guid(0x3981e224,0xfe03,0x4c64,[0x89,0xef,0x66,0xb0,0x50,0xcf,0x50,0x4d]);
+    const IID_CONTEXT_MENU:Guid=guid(0x000214e4,0,0,[0xc0,0,0,0,0,0,0,0x46]);
+    fn object(raw:Raw)->io::Result<Obj>{if raw.is_null(){Err(io::Error::other("null Shell COM object"))}else{Ok(Obj(raw))}}
+    fn bind(item:&Obj,handler:&Guid,iid:&Guid)->io::Result<Obj>{
+        let mut raw=ptr::null_mut();let f:extern "system" fn(Raw,Raw,*const Guid,*const Guid,*mut Raw)->i32=unsafe{std::mem::transmute(*item.v().add(3))};
+        hr(f(item.0,ptr::null_mut(),handler,iid,&mut raw))?;object(raw)
+    }
+    fn query(item:&Obj,iid:&Guid)->io::Result<Obj>{
+        let mut raw=ptr::null_mut();let f:extern "system" fn(Raw,*const Guid,*mut Raw)->i32=unsafe{std::mem::transmute(*item.v())};
+        hr(f(item.0,iid,&mut raw))?;object(raw)
+    }
+    fn owned_wide(p:*mut u16)->io::Result<OsString>{
+        if p.is_null(){return Err(io::Error::other("null Shell string"));}
+        unsafe{let mut n=0usize;while n<65536&&*p.add(n)!=0{n+=1;}let out=if n==65536{Err(io::Error::other("Shell string exceeds limit"))}else{Ok(OsString::from_wide(std::slice::from_raw_parts(p,n)))};CoTaskMemFree(p.cast());out}
+    }
+    fn display(item:&Obj,format:u32)->io::Result<OsString>{
+        let f:extern "system" fn(Raw,u32,*mut *mut u16)->i32=unsafe{std::mem::transmute(*item.v().add(5))};
+        let mut p=ptr::null_mut();hr(f(item.0,format,&mut p))?;owned_wide(p)
+    }
+    fn key(name:&str)->io::Result<PropertyKey>{let mut k:PropertyKey=unsafe{std::mem::zeroed()};let w=wide(OsStr::new(name));hr(unsafe{PSGetPropertyKeyFromName(w.as_ptr(),&mut k)})?;Ok(k)}
+    fn prop_string(item:&Obj,name:&str)->io::Result<OsString>{
+        let k=key(name)?;let mut p=ptr::null_mut();
+        let f:extern "system" fn(Raw,*const PropertyKey,*mut *mut u16)->i32=unsafe{std::mem::transmute(*item.v().add(17))};
+        hr(f(item.0,&k,&mut p))?;owned_wide(p)
+    }
+    fn prop_time(item:&Obj,name:&str)->Option<std::time::SystemTime>{
+        let k=key(name).ok()?;let mut value=[0u32;2];
+        let f:extern "system" fn(Raw,*const PropertyKey,*mut u32)->i32=unsafe{std::mem::transmute(*item.v().add(15))};
+        if f(item.0,&k,value.as_mut_ptr())<0{return None;}
+        let ticks=((value[1] as u64)<<32)|value[0] as u64;let unix=ticks.checked_sub(116444736000000000)?;
+        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(unix.checked_mul(100)?))
+    }
+    fn prop_size(item:&Obj)->Option<u64>{
+        let k=key("System.Size").ok()?;let mut v=0;
+        let f:extern "system" fn(Raw,*const PropertyKey,*mut u64)->i32=unsafe{std::mem::transmute(*item.v().add(19))};
+        (f(item.0,&k,&mut v)>=0).then_some(v)
+    }
+    fn recycle_item(item:&Obj)->io::Result<super::RecycleItem>{
+        let id=display(item,0x80028000)?;
+        let item2=query(item,&IID_ITEM2)?;
+        let deleted_from=PathBuf::from(prop_string(&item2,"System.Recycle.DeletedFrom")?);
+        if !deleted_from.is_absolute(){return Err(super::super::invalid("recycle origin is not an absolute path"));}
+        let display_name=display(item,0)?;
+        let property_name=prop_string(&item2,"System.ItemNameDisplay").unwrap_or_else(|_|display_name.clone());
+        // The shell namespace exposes the original item name. Refuse path-like labels.
+        super::super::validate_name(&property_name)?;
+        let mut attr=0u32;
+        let f:extern "system" fn(Raw,u32,*mut u32)->i32=unsafe{std::mem::transmute(*item.v().add(6))};
+        hr(f(item.0,0x20000000,&mut attr))?;
+        let directory=attr&0x20000000!=0;
+        Ok(super::RecycleItem{id,original:deleted_from.join(property_name),directory,deleted:prop_time(&item2,"System.Recycle.DateDeleted"),size:if directory{None}else{prop_size(&item2)}})
+    }
+    fn enumerate_recycle()->io::Result<Vec<(Obj,super::RecycleItem)>>{
+        let mut raw=ptr::null_mut();
+        hr(unsafe{SHGetKnownFolderItem(&RECYCLE_FOLDER,0,ptr::null_mut(),&IID_SHELLITEM,&mut raw)})?;
+        let folder=object(raw)?;
+        let enumeration=bind(&folder,&BHID_ENUM,&IID_ENUM)?;
+        let next:extern "system" fn(Raw,u32,*mut Raw,*mut u32)->i32=unsafe{std::mem::transmute(*enumeration.v().add(3))};
+        let mut result=Vec::new();
+        for _ in 0..100_000{
+            let mut raw=ptr::null_mut();let mut fetched=0;let status=next(enumeration.0,1,&mut raw,&mut fetched);
+            hr(status)?;if fetched==0||raw.is_null(){break;}
+            let item=object(raw)?;
+            if let Ok(info)=recycle_item(&item){result.push((item,info));}
+        }
+        Ok(result)
+    }
+    pub fn recycle_items()->io::Result<Vec<super::RecycleItem>>{
+        let _com=Com::init()?;let mut items=enumerate_recycle()?.into_iter().map(|(_,i)|i).collect::<Vec<_>>();
+        items.sort_by_key(|i|std::cmp::Reverse(i.deleted));Ok(items)
+    }
+    fn restore_item(item:&Obj,info:&super::RecycleItem)->io::Result<PathBuf>{
+        // Revalidate the original path immediately before invoking the Shell verb.
+        let dest=super::super::target(&info.original)?;super::super::absent(&dest)?;
+        let menu=bind(item,&BHID_UI,&IID_CONTEXT_MENU)?;
+        let popup=unsafe{CreatePopupMenu()};if popup==0{return Err(io::Error::last_os_error());}
+        let result=(||{
+            let query:extern "system" fn(Raw,isize,u32,u32,u32,u32)->i32=unsafe{std::mem::transmute(*menu.v().add(3))};
+            let status=query(menu.0,popup,0,1,4096,0);hr(status)?;
+            let get:extern "system" fn(Raw,usize,u32,*mut u32,*mut u8,u32)->i32=unsafe{std::mem::transmute(*menu.v().add(5))};
+            let mut found=false;
+            for offset in 0..(status as u32&0xffff).min(4096){let mut b=[0u8;256];if get(menu.0,offset as usize,0,ptr::null_mut(),b.as_mut_ptr(),b.len() as u32)>=0{
+                let n=b.iter().position(|&c|c==0).unwrap_or(b.len());if b[..n].eq_ignore_ascii_case(b"undelete"){found=true;break;}
+            }}
+            if !found{return Err(super::super::unsupported("Shell did not expose its canonical restore verb"));}
+            let invoke:extern "system" fn(Raw,*const InvokeInfo)->i32=unsafe{std::mem::transmute(*menu.v().add(4))};
+            let info=InvokeInfo{size:std::mem::size_of::<InvokeInfo>() as u32,mask:0,hwnd:0,verb:b"undelete\0".as_ptr(),parameters:ptr::null(),directory:ptr::null(),show:1,hotkey:0,icon:0};
+            hr(invoke(menu.0,&info))
+        })();
+        unsafe{DestroyMenu(popup);}result?;
+        for _ in 0..80{
+            if fs_present(&dest){let still_present=enumerate_recycle()?.iter().any(|(_,x)|x.id==info.id);if !still_present{return Ok(dest);}}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Err(io::Error::other("Shell restore outcome not confirmed; inspect original location and recycle bin"))
+    }
+    fn fs_present(p:&Path)->bool{std::fs::symlink_metadata(p).is_ok()}
+    pub fn restore_recycle(id:&OsStr,original:&Path)->io::Result<PathBuf>{
+        let _com=Com::init()?;
+        let mut matches=enumerate_recycle()?.into_iter().filter(|(_,x)|x.id==id&&super::super::path_eq(&shell_path(&x.original),&shell_path(original))).collect::<Vec<_>>();
+        if matches.len()!=1{return Err(super::super::invalid("recycled item is missing or ambiguous"));}
+        let (item,info)=matches.pop().unwrap();restore_item(&item,&info)
+    }
+    pub fn restore_recycle_unique(original:&Path)->io::Result<PathBuf>{
+        let _com=Com::init()?;
+        let target=super::super::target(original)?;
+        let mut matches=enumerate_recycle()?.into_iter().filter(|(_,x)|super::super::path_eq(&shell_path(&x.original),&shell_path(&target))).collect::<Vec<_>>();
+        if matches.len()!=1{return Err(io::Error::other(format!("expected one recycled item at original path, found {}",matches.len())));}
+        let (item,info)=matches.pop().unwrap();restore_item(&item,&info)
     }
     pub fn recycle_stats(path:&Path)->io::Result<(i64,i64)>{
         let p=shell_path(path);

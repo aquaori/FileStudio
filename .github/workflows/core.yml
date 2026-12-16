@@ -102,6 +102,10 @@ jobs:
             $after = [long]($afterText.Split(' ')[0])
             if ($after -le $before) { throw "No confirmed recycle-bin item increase" }
             Write-Host "Windows recycle verified: count $before -> $after"
+            Invoke-CoreBounded @("recycle-list")
+            Invoke-CoreBounded @("restore-recycle",$f)
+            if (!(Test-Path -LiteralPath $f) -or (Get-Content -LiteralPath $f) -ne "recycle integration fixture") { throw "Recycle restoration mismatch" }
+            Write-Host "Specific recycled item restored to original location"
             if ([IO.Path]::GetPathRoot($dst) -eq $drive) {
               Write-Warning "Cross-volume smoke skipped: runner exposes same source and destination volume"
             } else {

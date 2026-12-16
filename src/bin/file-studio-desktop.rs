@@ -27,7 +27,7 @@ mod win{
     const DELETE:u16=126;const PERMANENT:u16=127;const OPEN:u16=128;const PROPS:u16=129;const PATHCOPY:u16=130;
     const GROUP:u16=131;const UNDO:u16=132;const HISTORY:u16=133;const HIDDEN:u16=134;const RESTORESEL:u16=135;
     const SORT:u16=136;const VIEW:u16=137;const CANCEL:u16=138;const NEW_WINDOW:u16=139;
-    const RECOVERY:u16=186;const CLEAR_HISTORY:u16=187;const VIEW_COLUMNS:u16=181;const VIEW_GALLERY:u16=182;const QUICK_LOOK:u16=183;const MILLER1:u16=184;const MILLER2:u16=185;const HOME:u16=163;const PIN_PLACE:u16=164;const UNPIN_PLACE:u16=165;const RECENT_TOGGLE:u16=166;const RECENT_CLEAR:u16=167;const START_HOME:u16=168;const START_CURRENT:u16=169;const START_LAST:u16=170;const SHAPE_EXPLORER:u16=171;const SHAPE_FINDER:u16=172;const SHAPE_STUDIO:u16=173;const PATH_MENU:u16=174;const SELECT_PATTERN:u16=175;const PATH_NAME:u16=176;const PATH_REL:u16=177;const VIEW_DETAILS:u16=178;const VIEW_LIST:u16=179;const VIEW_GRID:u16=180;const MORE:u16=158;const CONFIRM_NAME:u16=159;const CANCEL_NAME:u16=160;const PICK_OK:u16=161;const PICK_CANCEL:u16=162;const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
+    const RECYCLE_BIN:u16=188;const RESTORE_RECYCLED:u16=189;const RECOVERY:u16=186;const CLEAR_HISTORY:u16=187;const VIEW_COLUMNS:u16=181;const VIEW_GALLERY:u16=182;const QUICK_LOOK:u16=183;const MILLER1:u16=184;const MILLER2:u16=185;const HOME:u16=163;const PIN_PLACE:u16=164;const UNPIN_PLACE:u16=165;const RECENT_TOGGLE:u16=166;const RECENT_CLEAR:u16=167;const START_HOME:u16=168;const START_CURRENT:u16=169;const START_LAST:u16=170;const SHAPE_EXPLORER:u16=171;const SHAPE_FINDER:u16=172;const SHAPE_STUDIO:u16=173;const PATH_MENU:u16=174;const SELECT_PATTERN:u16=175;const PATH_NAME:u16=176;const PATH_REL:u16=177;const VIEW_DETAILS:u16=178;const VIEW_LIST:u16=179;const VIEW_GRID:u16=180;const MORE:u16=158;const CONFIRM_NAME:u16=159;const CANCEL_NAME:u16=160;const PICK_OK:u16=161;const PICK_CANCEL:u16=162;const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
     #[repr(C)]struct Point{x:i32,y:i32}
     #[repr(C)]struct Rect{left:i32,top:i32,right:i32,bottom:i32}
     #[repr(C)]struct Msg{hwnd:H,message:u32,wparam:W,lparam:L,time:u32,pt:Point,private:u32}
@@ -140,14 +140,14 @@ mod win{
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,journal:Option<core::tasks::journal::Journal>,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,journal:Option<core::tasks::journal::Journal>,recycle_mode:bool,recycle_items:Vec<core::platform::RecycleItem>,recycle_rx:Option<Receiver<io::Result<Vec<core::platform::RecycleItem>>>>,restore_rx:Option<Receiver<io::Result<PathBuf>>>,
     }
     impl App{
         fn new(hwnd:H,start:&Path,self_test:bool,picker:Option<Picker>,explicit_start:bool)->io::Result<Self>{
             let mut buttons=Vec::new();for (id,label) in [
                 (BACK,"Back"),(FORWARD,"Forward"),(UP,"Up"),(REFRESH,"Refresh"),(GO,"Go"),(NEWTAB,"+ Tab"),(CLOSETAB,"Close tab"),(RESTORETAB,"Restore tab"),
                 (NEWFILE,"New file"),(NEWDIR,"New folder"),(RENAME,"Rename"),(GROUP,"Group"),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(OPEN,"Open"),(DELETE,"Recycle"),(PERMANENT,"Delete..."),
-                (PROPS,"Properties"),(PATHCOPY,"Copy path"),(UNDO,"Undo"),(HISTORY,"History"),(HIDDEN,"Hidden"),(RESTORESEL,"Restore selection"),(SORT,"Sort"),(VIEW,"View"),(CANCEL,"Cancel task"),(NEW_WINDOW,"New window"),(SETTINGS,"Settings"),(SPLIT,"Split"),(TO_OTHER_COPY,"Copy to pane"),(TO_OTHER_MOVE,"Move to pane"),(MORE,"More"),(CONFIRM_NAME,"Confirm"),(CANCEL_NAME,"Cancel"),(PICK_OK,"Select"),(PICK_CANCEL,"Cancel"),(HOME,"Home"),(PATH_MENU,"Path")
+                (PROPS,"Properties"),(PATHCOPY,"Copy path"),(UNDO,"Undo"),(HISTORY,"History"),(HIDDEN,"Hidden"),(RESTORESEL,"Restore selection"),(SORT,"Sort"),(VIEW,"View"),(CANCEL,"Cancel task"),(NEW_WINDOW,"New window"),(SETTINGS,"Settings"),(SPLIT,"Split"),(TO_OTHER_COPY,"Copy to pane"),(TO_OTHER_MOVE,"Move to pane"),(MORE,"More"),(CONFIRM_NAME,"Confirm"),(CANCEL_NAME,"Cancel"),(PICK_OK,"Select"),(PICK_CANCEL,"Cancel"),(HOME,"Home"),(PATH_MENU,"Path"),(RESTORE_RECYCLED,"Restore selected")
             ]{buttons.push((id,child(hwnd,id,"BUTTON",label,0x0b,0)?));}
             let tabs_control=child(hwnd,TAB,"SysTabControl32","",0,0)?;
             let address=child(hwnd,ADDRESS,"EDIT","",0x80,0x200)?;
@@ -187,7 +187,7 @@ mod win{
             let mut history=History::default();let mut unresolved=0usize;
             if let Some(j)=&journal{if let Ok(recovery)=j.load(){unresolved=recovery.pending.len()+recovery.unreadable;history.import_inspection_records(recovery.records);}}
             let worker=Worker::new(journal.clone());
-            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker,seq:0,loaded:false,loading:false,history,cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,picker,picker_exit:1,pending_name:None,prefs,prefs_path,home:false,explicit_start,miller:Vec::new(),miller_controls,miller_labels,preview_image,preview_label,preview_text,preview_bitmap:None,preview_path:None,preview_worker:None,preview_gen:0,thumbnail_worker:None,thumbnail_gen:0,thumb_path:None,quick_look:false,journal};
+            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker,seq:0,loaded:false,loading:false,history,cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,picker,picker_exit:1,pending_name:None,prefs,prefs_path,home:false,explicit_start,miller:Vec::new(),miller_controls,miller_labels,preview_image,preview_label,preview_text,preview_bitmap:None,preview_path:None,preview_worker:None,preview_gen:0,thumbnail_worker:None,thumbnail_gen:0,thumb_path:None,quick_look:false,journal,recycle_mode:false,recycle_items:Vec::new(),recycle_rx:None,restore_rx:None};
             if let Some(p)=&app.picker{
                 set(app.button(PICK_OK),OsStr::new(p.label()));
                 if p.mode==PickerMode::Save{set(app.c.name,&p.default_name);}
@@ -205,22 +205,50 @@ mod win{
         fn rebuild_locations(&mut self){
             send(self.c.locations,0x184,0,0);self.locations.clear();
             let mut add=|label:&str,path:PathBuf|{send(self.c.locations,0x180,0,ws(label).as_ptr() as L);self.locations.push(path);};
-            if self.picker.is_none(){add("Home",PathBuf::new());}
+            if self.picker.is_none(){add("Home",PathBuf::new());add("Recycle Bin",PathBuf::from("::recycle"));}
             for p in &self.prefs.favorites{let name=core::navigation::path_name(p).to_string_lossy();add(&format!("★ {name}"),p.clone());}
             for loc in core::platform::locations(){add(if loc.label=="Home"{"User folder"}else{loc.label},loc.path);}
             if let Ok(volumes)=core::platform::volumes(){for v in volumes{let label=match v.free{Some(f)=>format!("Disk {}  {:.0} GB free",v.root.display(),f as f64/(1024.*1024.*1024.)),None=>format!("Drive {}",v.root.display())};add(&label,v.root);}}
         }
         fn show_home(&mut self){
             if self.picker.is_some(){return;}
-            self.capture();self.home=true;self.loading=false;self.browser.latest.fetch_add(1,Ordering::AcqRel);
+            self.capture();self.recycle_mode=false;self.recycle_rx=None;self.home=true;self.loading=false;self.browser.latest.fetch_add(1,Ordering::AcqRel);
             self.seq=self.browser.latest.load(Ordering::Acquire);
-            let mut paths=self.prefs.favorites.clone();paths.extend(self.locations.iter().filter(|p|!p.as_os_str().is_empty()).cloned());if self.prefs.remember_recent{paths.extend(self.prefs.recent.iter().cloned());}
+            let mut paths=self.prefs.favorites.clone();paths.extend(self.locations.iter().filter(|p|p.is_absolute()).cloned());if self.prefs.remember_recent{paths.extend(self.prefs.recent.iter().cloned());}
             let mut entries=Vec::new();let mut seen=std::collections::HashSet::new();
             for p in paths{if !seen.insert(p.clone()){continue;}if let Ok(e)=core::properties(&p){entries.push(e);}}
             self.entries=Rc::new(entries);self.loaded=true;set(self.c.address,OsStr::new("Home"));set(self.c.filter,OsStr::new(""));self.filter_pending=false;
             self.tabs.current_mut().state.filter.clear();self.render();self.layout();
         }
 
+        fn show_recycle(&mut self){
+            if self.picker.is_some()||self.restore_rx.is_some(){return;}
+            if self.other.is_some(){let _=self.split();}
+            for c in self.miller.drain(..){clear_list(c.list);}self.quick_look=false;
+            self.capture();self.home=false;self.recycle_mode=true;self.loaded=false;self.loading=false;
+            self.browser.latest.fetch_add(1,Ordering::AcqRel);self.seq=self.browser.latest.load(Ordering::Acquire);self.clear();
+            self.recycle_items.clear();set(self.c.address,OsStr::new("Recycle Bin"));set(self.c.filter,OsStr::new(""));self.filter_pending=false;
+            let (tx,rx)=mpsc::channel();std::thread::spawn(move||{let _=tx.send(core::platform::recycle_items());});self.recycle_rx=Some(rx);
+            self.status("Reading Windows Recycle Bin…");self.layout();
+        }
+        fn selected_recycled(&self)->Vec<core::platform::RecycleItem>{
+            selected_indices(self.c.list).into_iter().filter_map(|i|self.recycle_items.get(i as usize).cloned()).collect()
+        }
+        fn render_recycle(&mut self){
+            let entries=Rc::new(self.recycle_items.iter().map(|i|Entry{path:i.original.clone(),name:OsString::from(format!("{}  •  {}",core::navigation::path_name(&i.original).to_string_lossy(),i.original.parent().unwrap_or(Path::new("")).display())),kind:if i.directory{Kind::Directory}else{Kind::File},size:i.size,modified:i.deleted,readonly:true,hidden:false}).collect::<Vec<_>>());
+            self.entries=entries.clone();self.loaded=true;
+            send(self.c.list,LVM+142,1,0);DISPLAY.with(|d|{d.borrow_mut().insert(self.c.list,Display{indices:(0..entries.len()).collect(),entries});});
+            set_selected(self.c.list,-1,0);send(self.c.list,LVM+47,self.recycle_items.len(),0);unsafe{InvalidateRect(self.c.list,ptr::null(),1);}
+            self.status(&format!("{} restorable items • Original locations are shown",self.recycle_items.len()));self.layout();
+        }
+        fn restore_selected(&mut self)->io::Result<()>{
+            if self.restore_rx.is_some(){return Err(io::Error::other("Restore in progress"));}
+            let items=self.selected_recycled();
+            if items.len()!=1{return Err(io::Error::other("Select exactly one recycled item"));}
+            let item=items.into_iter().next().unwrap();
+            if msg(self.hwnd,"Restore recycled item",&format!("Restore to {}? Existing files will not be replaced.",item.original.display()),0x24)!=6{return Ok(());}
+            let (tx,rx)=mpsc::channel();std::thread::spawn(move||{let _=tx.send(core::platform::restore_recycle(&item.id,&item.original));});self.restore_rx=Some(rx);self.status("Restoring through Windows Shell…");Ok(())
+        }
         fn layout(&self){
             let mut r=Rect{left:0,top:0,right:0,bottom:0};unsafe{GetClientRect(self.hwnd,&mut r);}
             let width=r.right.max(560);let height=r.bottom.max(390);let left=198;let pad=12;
@@ -228,7 +256,7 @@ mod win{
             for &(_,h) in &self.c.buttons{unsafe{ShowWindow(h,0);}}
             let show=|id,x,y,w,h|{let button=self.button(id);place(button,x,y,w,h);unsafe{ShowWindow(button,5);}};
             let picking=self.picker.is_some();
-            let studio=!picking&&self.prefs.shape==Shape::Studio;
+            let studio=!picking&&!self.recycle_mode&&self.prefs.shape==Shape::Studio;
             let tabs_visible=!picking;
             unsafe{ShowWindow(self.c.tabs,tabs_visible as i32*5);}
             if tabs_visible {
@@ -245,7 +273,7 @@ mod win{
             place(self.c.address,x,nav_y,width-x-fw-62,31);show(GO,width-fw-56,nav_y,40,31);
             place(self.c.filter,width-fw-pad,nav_y,fw,31);
             let action_y=nav_y+44;x=pad;
-            if !picking&&!studio{
+            if self.recycle_mode{show(RESTORE_RECYCLED,pad,action_y,154,30);show(REFRESH,pad+164,action_y,78,30);}else if !picking&&!studio{
                 for (id,label,ww) in [(NEWDIR,"New folder",92),(COPY,"Copy",62),(CUT,"Cut",50),(PASTE,"Paste",62),(RENAME,"Rename",76),(DELETE,"Recycle",73),(VIEW,"View",62),(SPLIT,"Split",59),(MORE,"More",60)] {
                     if x+ww>width-pad&&id!=MORE{continue;}
                     set(self.button(id),OsStr::new(label));show(id,x,action_y,ww,30);x+=ww+7;
@@ -273,7 +301,7 @@ mod win{
             place(self.c.locations,pad,top,left-10,available);
             let x=left+pad;let w=width-x-pad;
             place(self.c.status,pad,height-27,width-2*pad,23);
-            let current_view=self.tabs.current().state.view;
+            let current_view=if self.recycle_mode{View::Details}else{self.tabs.current().state.view};
             for h in self.miller_controls.into_iter().chain(self.miller_labels){unsafe{ShowWindow(h,0);}}
             for h in [self.preview_image,self.preview_label,self.preview_text]{unsafe{ShowWindow(h,0);}}
             if let Some(o)=&self.other{
@@ -347,11 +375,11 @@ mod win{
             if s.existing_save_target&&msg(self.hwnd,"Confirm save target",&format!("Use existing file {} as save target? The calling app controls writing.",s.paths[0].display()),0x34)!=6{return Ok(());}
             p.write_result(&s)?;self.picker_exit=0;unsafe{DestroyWindow(self.hwnd);}Ok(())
         }
-        fn capture(&mut self){if !self.loaded||self.home{return;}let paths=selected_indices(self.c.list).into_iter().filter_map(|i|row_at(self.c.list,i)).map(|e|e.path).collect::<Vec<_>>();let tab=self.tabs.current_mut();tab.selection.set(paths);tab.state.scroll=send(self.c.list,LVM+39,0,0).max(0) as usize;}
+        fn capture(&mut self){if !self.loaded||self.home||self.recycle_mode{return;}let paths=selected_indices(self.c.list).into_iter().filter_map(|i|row_at(self.c.list,i)).map(|e|e.path).collect::<Vec<_>>();let tab=self.tabs.current_mut();tab.selection.set(paths);tab.state.scroll=send(self.c.list,LVM+39,0,0).max(0) as usize;}
         fn clear(&mut self){self.loaded=false;self.entries=Rc::new(Vec::new());clear_list(self.c.list);}
-        fn browse(&mut self,nav:Nav){self.capture();self.home=false;self.seq=self.browser.request(self.tabs.active,self.tabs.current().clone(),nav);self.loading=true;self.clear();self.status("Loading folder...");}
+        fn browse(&mut self,nav:Nav){self.capture();self.home=false;self.recycle_mode=false;self.recycle_rx=None;self.seq=self.browser.request(self.tabs.active,self.tabs.current().clone(),nav);self.loading=true;self.clear();self.status("Loading folder...");}
         fn render(&mut self){
-            if !self.loaded{return;}
+            if !self.loaded{return;}if self.recycle_mode{self.render_recycle();return;}
             let view=self.tabs.current().state.view;
             send(self.c.list,LVM+142,match view{View::Grid|View::Gallery=>0,View::List|View::Columns=>3,_=>1},0);
             if matches!(view,View::Grid|View::Gallery){send(self.c.list,LVM+53,0,((112u32<<16)|130) as L);}
@@ -361,7 +389,7 @@ mod win{
             self.sync_miller();self.schedule_thumbnails();self.layout();
         }
         fn sync_miller(&mut self){
-            if self.tabs.current().state.view!=View::Columns||self.other.is_some()||self.home||self.picker.is_some(){
+            if self.tabs.current().state.view!=View::Columns||self.other.is_some()||self.home||self.recycle_mode||self.picker.is_some(){
                 for c in self.miller.drain(..){clear_list(c.list);}return;
             }
             let current=self.tabs.current().nav.current().to_owned();
@@ -381,7 +409,7 @@ mod win{
         }
         fn schedule_thumbnails(&mut self){
             let view=self.tabs.current().state.view;
-            if !matches!(view,View::Grid|View::Gallery)||self.home||self.picker.is_some(){self.thumbnail_worker=None;self.thumb_path=None;return;}
+            if !matches!(view,View::Grid|View::Gallery)||self.home||self.recycle_mode||self.picker.is_some(){self.thumbnail_worker=None;self.thumb_path=None;return;}
             let path=self.tabs.current().nav.current().to_owned();
             if self.thumb_path.as_ref()==Some(&path){return;}
             self.thumb_path=Some(path);
@@ -390,7 +418,7 @@ mod win{
             let worker=self.thumbnail_worker.get_or_insert_with(super::win_preview::Worker::new);self.thumbnail_gen=worker.request(requests);
         }
         fn preview_tick(&mut self){
-            let enabled=self.other.is_none()&&!self.home&&self.picker.is_none()&&(self.quick_look||self.tabs.current().state.view==View::Gallery);
+            let enabled=self.other.is_none()&&!self.home&&!self.recycle_mode&&self.picker.is_none()&&(self.quick_look||self.tabs.current().state.view==View::Gallery);
             if !enabled{if self.preview_path.is_some(){self.preview_path=None;send(self.preview_image,0x172,0,0);self.preview_bitmap=None;self.preview_worker=None;}return;}
             let selected=if send(self.c.list,LVM+50,0,0)==1{selected_indices(self.c.list).first().and_then(|i|row_at(self.c.list,*i))}else{None};
             let next=selected.as_ref().map(|e|e.path.clone());
@@ -435,7 +463,7 @@ mod win{
         }
         fn current_paths(&self)->Vec<PathBuf>{if !self.loaded{return Vec::new();}selected_indices(self.c.list).into_iter().filter_map(|i|row_at(self.c.list,i)).map(|e|e.path).collect()}
         fn one(&self)->io::Result<PathBuf>{let p=self.current_paths();if p.len()!=1{Err(io::Error::other("Select exactly one item"))}else{Ok(p.into_iter().next().unwrap())}}
-        fn ready(&self)->io::Result<()> {if self.home{return Err(io::Error::other("Choose a physical folder first"));}if self.loading||!self.loaded{return Err(io::Error::other("Wait for current folder to load"));}if self.cancel.is_some(){return Err(io::Error::other("A file task is already running"));}Ok(())}
+        fn ready(&self)->io::Result<()> {if self.recycle_mode{return Err(io::Error::other("This is a virtual recycle view"));}if self.home{return Err(io::Error::other("Choose a physical folder first"));}if self.loading||!self.loaded{return Err(io::Error::other("Wait for current folder to load"));}if self.cancel.is_some(){return Err(io::Error::other("A file task is already running"));}Ok(())}
         fn start(&mut self,plans:Vec<Plan>)->io::Result<()>{
             self.ready()?;if plans.is_empty(){return Err(io::Error::other("No items selected"));}
             let cancel=Cancel::default();self.task_total=plans.len();self.task_failed=0;self.task_error=None;self.task_succeeded.clear();
@@ -448,9 +476,12 @@ mod win{
         }
         fn switch(&mut self,index:usize)->io::Result<()>{self.capture();self.tabs.activate(index)?;self.loaded=false;self.browse(Nav::Refresh);Ok(())}
         fn command(&mut self,id:u16)->io::Result<()>{
+            if self.recycle_mode&&!matches!(id,HOME|BACK|FORWARD|UP|REFRESH|GO|LOC|TAB|NEWTAB|CLOSETAB|RECYCLE_BIN|RESTORE_RECYCLED|PROPS|PATH_MENU){return Err(io::Error::other("Use Restore in the recycle view"));}
             if self.picker.is_some()&&!matches!(id,BACK|FORWARD|UP|REFRESH|GO|LOC|OPEN|NEWFILE|NEWDIR|VIEW|CONFIRM_NAME|CANCEL_NAME|PICK_OK|PICK_CANCEL|HIDDEN|SORT|PROPS|PATH_MENU|VIEW_DETAILS|VIEW_LIST|VIEW_GRID){return Err(io::Error::other("action is unavailable in picker mode"));}
             if matches!(id,NEWFILE|NEWDIR|RENAME|GROUP)&&self.pending_name.is_none()&&text(self.c.name).is_empty(){return self.begin_name(id);}
             match id{
+                RECYCLE_BIN=>self.show_recycle(),
+                RESTORE_RECYCLED=>self.restore_selected()?,
                 HOME=>self.show_home(),
                 PIN_PLACE=>{let p=self.tabs.current().nav.current().to_owned();if self.prefs.pin(&p)?{self.save_preferences()?;self.rebuild_locations();self.status("Folder added to favorites");}else{self.status("Folder is already in favorites");}}
                 UNPIN_PLACE=>{let p=if self.home{self.one()?}else{self.tabs.current().nav.current().to_owned()};if self.prefs.unpin(&p){self.save_preferences()?;self.rebuild_locations();if self.home{self.show_home();}}}
@@ -498,7 +529,7 @@ mod win{
                 PICK_CANCEL=>{self.picker_exit=1;unsafe{DestroyWindow(self.hwnd);}},
                 MORE=>{
                     let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
-                    for (id,label) in [(NEWFILE,"New empty file"),(OPEN,"Open"),(OPEN_WITH,"Open with…"),(GROUP,"New folder with selection"),(PERMANENT,"Delete permanently…"),(PROPS,"Properties"),(PATHCOPY,"Copy full path"),(UNDO,"Undo"),(REDO,"Redo"),(HISTORY,"Operation history"),(RECOVERY,"Recovery records"),(RESTORESEL,"Restore selection"),(RESTORETAB,"Restore tab"),(NEW_WINDOW,"New window"),(PIN_PLACE,"Pin current folder"),(UNPIN_PLACE,"Remove favorite"),(PATH_NAME,"Copy file names"),(PATH_REL,"Copy relative paths"),(SELECT_PATTERN,"Select by pattern in filter"),(TO_OTHER_COPY,"Copy to other pane"),(TO_OTHER_MOVE,"Move to other pane"),(SETTINGS,"Settings")]{
+                    for (id,label) in [(NEWFILE,"New empty file"),(OPEN,"Open"),(OPEN_WITH,"Open with…"),(GROUP,"New folder with selection"),(PERMANENT,"Delete permanently…"),(PROPS,"Properties"),(PATHCOPY,"Copy full path"),(UNDO,"Undo"),(REDO,"Redo"),(HISTORY,"Operation history"),(RECOVERY,"Recovery records"),(RESTORESEL,"Restore selection"),(RESTORETAB,"Restore tab"),(NEW_WINDOW,"New window"),(RECYCLE_BIN,"Recycle Bin"),(PIN_PLACE,"Pin current folder"),(UNPIN_PLACE,"Remove favorite"),(PATH_NAME,"Copy file names"),(PATH_REL,"Copy relative paths"),(SELECT_PATTERN,"Select by pattern in filter"),(TO_OTHER_COPY,"Copy to other pane"),(TO_OTHER_MOVE,"Move to other pane"),(SETTINGS,"Settings")]{
                         if matches!(id,TO_OTHER_COPY|TO_OTHER_MOVE)&&self.other.is_none(){continue;}
                         unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
                     }
@@ -506,13 +537,13 @@ mod win{
                     let cmd=unsafe{TrackPopupMenu(menu,0x100|2,p.x,p.y,0,self.hwnd,ptr::null())} as u16;
                     unsafe{DestroyMenu(menu);}if cmd!=0{self.command(cmd)?;}
                 }
-                BACK=>self.browse(Nav::Back),FORWARD=>self.browse(Nav::Forward),UP=>self.browse(Nav::Up),REFRESH=>self.browse(Nav::Refresh),
+                BACK=>self.browse(Nav::Back),FORWARD=>self.browse(Nav::Forward),UP=>self.browse(Nav::Up),REFRESH=>if self.recycle_mode{self.show_recycle();}else{self.browse(Nav::Refresh);},
                 GO=>{let p=PathBuf::from(text(self.c.address));self.browse(Nav::To(p));}
                 NEWTAB=>{self.capture();self.tabs.duplicate();self.loaded=false;self.tab_labels();self.browse(Nav::Refresh);}
                 CLOSETAB=>{self.capture();self.tabs.close(self.tabs.active,false)?;self.loaded=false;self.tab_labels();self.browse(Nav::Refresh);}
                 RESTORETAB=>{self.capture();if self.tabs.restore(){self.loaded=false;self.tab_labels();self.browse(Nav::Refresh);}}
                 TAB=>{let i=send(self.c.tabs,0x130b,0,0);if i>=0{self.switch(i as usize)?;}}
-                LOC=>{let i=send(self.c.locations,0x188,0,0);if i>=0{if let Some(p)=self.locations.get(i as usize){if p.as_os_str().is_empty(){self.show_home();}else{self.browse(Nav::To(p.clone()));}}}}
+                LOC=>{let i=send(self.c.locations,0x188,0,0);if i>=0{if let Some(p)=self.locations.get(i as usize){if p.as_os_str().is_empty(){self.show_home();}else if p==Path::new("::recycle"){self.show_recycle();}else{self.browse(Nav::To(p.clone()));}}}}
                 OPEN=>{let p=self.one()?;let e=core::properties(&p)?;if e.kind==Kind::Directory{self.browse(Nav::To(p));}else if self.picker.is_some(){
                     if self.picker.as_ref().is_some_and(|p|p.mode==PickerMode::Save){set(self.c.name,p.file_name().unwrap_or(OsStr::new("")));}else{self.pick()?;}
                 }else{core::open(&p)?;if self.prefs.remember_recent{self.prefs.visit(&p);self.save_preferences()?;}}}
@@ -541,6 +572,7 @@ mod win{
                     if permanent&&msg(self.hwnd,"Permanent deletion",&format!("Permanently delete {} item(s) from {}?\nThis cannot be undone.",paths.len(),self.tabs.current().nav.current().display()),0x34)!=6{return Ok(());}
                     let plans=self.batch(if permanent{Action::PermanentDelete}else{Action::Recycle},paths,None,permanent)?;self.start(plans)?;
                 }
+                PROPS if self.recycle_mode=>{let rows=self.selected_recycled();if rows.is_empty(){return Err(io::Error::other("Select recycled items first"));}let s=rows.iter().take(15).map(|r|format!("{}\nDeleted: {:?}\nSize: {}\n",r.original.display(),r.deleted,format_size(r.size))).collect::<Vec<_>>().join("\n");msg(self.hwnd,"Recycled items",&s,0x40);}
                 PROPS=>{let paths=self.current_paths();if paths.is_empty(){return Err(io::Error::other("Select items first"));}let s=paths.iter().take(20).map(|p|core::properties(p).map(|e|format!("{:?}\n{}\nSize: {}\nModified: {:?}\nReadonly: {}\n",e.kind,p.display(),format_size(e.size),e.modified,e.readonly)).unwrap_or_else(|e|e.to_string())).collect::<Vec<_>>().join("\n");msg(self.hwnd,"Properties",&s,0x40);}
                 PATHCOPY=>{let paths=self.current_paths();if paths.is_empty(){return Err(io::Error::other("Select items first"));}let mut s=OsString::new();for (i,p) in paths.iter().enumerate(){if i!=0{s.push("\r\n");}s.push(core::platform::shell_path(p).as_os_str());}core::platform::write_text(self.hwnd,&s)?;}
                 UNDO=>{self.ready()?;let p=self.history.undo_last()?;if msg(self.hwnd,"Undo",&format!("Undo last operation on {}?",p.source.display()),0x24)==6{self.start(vec![p])?;}}
@@ -610,6 +642,8 @@ mod win{
         }
         fn sort_by(&mut self,sort:Sort){self.capture();let t=self.tabs.current_mut();t.state.descending=std::mem::discriminant(&t.state.sort)==std::mem::discriminant(&sort)&&!t.state.descending;t.state.sort=sort;core::sort_entries(Rc::make_mut(&mut self.entries).as_mut_slice(),sort,t.state.descending);self.render();}
         fn poll(&mut self){
+            if let Some(result)=self.recycle_rx.as_ref().and_then(|r|r.try_recv().ok()){self.recycle_rx=None;if self.recycle_mode{match result{Ok(items)=>{self.recycle_items=items;self.render_recycle();},Err(e)=>self.error(e)}}}
+            if let Some(result)=self.restore_rx.as_ref().and_then(|r|r.try_recv().ok()){self.restore_rx=None;match result{Ok(p)=>{self.show_recycle();self.status(&format!("Restored {}",p.display()));},Err(e)=>self.error(e)}}
             while let Ok(r)=self.browser.rx.try_recv(){if r.seq!=self.seq||r.tab!=self.tabs.active{continue;}self.loading=false;match r.result{
                 Ok((tab,entries,errors))=>{self.tabs.tabs[r.tab]=tab;self.entries=Rc::new(entries);self.loaded=true;
                     if self.picker.is_none()&&self.prefs.remember_recent{self.prefs.visit(self.tabs.current().nav.current());let _=self.save_preferences();}
@@ -620,6 +654,7 @@ mod win{
             let mut columns_changed=false;for c in &mut self.miller{columns_changed|=c.poll();}if columns_changed{self.layout();}
             let mut images_changed=false;if let Some(worker)=&self.thumbnail_worker{while let Ok(r)=worker.rx.try_recv(){if r.generation==self.thumbnail_gen{if let Ok(bitmap)=r.bitmap{images_changed|=super::win_visual::install_thumbnail(r.request.path,bitmap.0);}}}}if images_changed{unsafe{InvalidateRect(self.c.list,ptr::null(),1);}}
             self.preview_tick();
+            if self.recycle_mode{self.filter_pending=false;}
             if self.filter_pending&&self.loaded{self.filter_pending=false;self.capture();self.tabs.current_mut().state.filter=text(self.c.filter).to_string_lossy().into_owned();self.render();}
             while let Ok(event)=self.worker.rx.try_recv(){match event{
                 TaskEvent::Progress(b,t)=>{self.status(&format!("Copying current file: {} / {}",format_size(Some(b)),format_size(Some(t))));}
@@ -695,14 +730,14 @@ mod win{
                     if app.other.as_ref().is_some_and(|o|o.list==hdr.hwnd)&&matches!(hdr.code,-7|-3|-108|-109){app.activate_other();}
                     if hdr.hwnd!=app.c.list{return true;}
                     if hdr.code == -2&&app.tabs.current().state.view==View::Columns&&app.other.is_none(){if let Ok(p)=app.one(){if core::properties(&p).is_ok_and(|e|e.kind==Kind::Directory){app.browse(Nav::To(p));}}}
-                    else if hdr.code == -3{if let Err(e)=app.command(OPEN){app.error(e);}}
+                    else if hdr.code == -3{if let Err(e)=app.command(if app.recycle_mode{RESTORE_RECYCLED}else{OPEN}){app.error(e);}}
                     else if hdr.code == -109{let paths=app.current_paths();if !paths.is_empty(){match core::platform::drag_copy(h,&paths){Ok(true)=>app.status("Copied files via Shell drag and drop"),Ok(false)=>(),Err(e)=>app.error(e)}}}
                     else if hdr.code == -101{if app.prefs.shape==Shape::Studio&&app.picker.is_none(){app.layout();}}
                     else if hdr.code == -108{let n=&*(b as *const ListNotify);app.sort_by(match n.sub{1=>Sort::Kind,2=>Sort::Size,3=>Sort::Modified,_=>Sort::Name});}
                 }}true}
                 WM_CONTEXTMENU if a as H==app.c.list||app.other.as_ref().is_some_and(|o|o.list==a as H)=>{if a as H!=app.c.list{app.activate_other();}unsafe{let menu=CreatePopupMenu();if menu!=0{for (id,label) in [(OPEN,"Open"),(OPEN_WITH,"Open with..."),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(RENAME,"Rename (use name field)"),(DELETE,"Recycle"),(PROPS,"Properties"),(PATHCOPY,"Copy path")]{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}let mut p=Point{x:0,y:0};GetCursorPos(&mut p);let cmd=TrackPopupMenu(menu,0x100|2,p.x,p.y,0,h,ptr::null()) as u16;DestroyMenu(menu);if cmd!=0{if let Err(e)=app.command(cmd){app.error(e);}}}}true}
                 WM_DROPFILES=>{let r=core::platform::drop_paths(a as H);unsafe{DragFinish(a as H);}if let Err(e)=r.and_then(|p|app.dropped(p)){app.error(e);}true}
-                WM_CLOSE=>{if app.picker.is_some(){app.picker_exit=1;unsafe{DestroyWindow(h);}return true;}if app.cancel.is_some(){app.status("Task running. Wait or cancel before closing.");return true;}if app.persist_session{app.capture();if let Some(p)=&app.session_path{if let Err(e)=app.tabs.save(p){if msg(h,"Session save failed",&format!("{e}\nClose without saving?"),0x34)!=6{return true;}}}}unsafe{DestroyWindow(h);}true}
+                WM_CLOSE=>{if app.picker.is_some(){app.picker_exit=1;unsafe{DestroyWindow(h);}return true;}if app.cancel.is_some()||app.restore_rx.is_some(){app.status("Task running. Wait or cancel before closing.");return true;}if app.persist_session{app.capture();if let Some(p)=&app.session_path{if let Err(e)=app.tabs.save(p){if msg(h,"Session save failed",&format!("{e}\nClose without saving?"),0x34)!=6{return true;}}}}unsafe{DestroyWindow(h);}true}
                 _=>false
             }
         });
