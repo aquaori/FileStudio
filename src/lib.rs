@@ -5,6 +5,11 @@ pub mod platform;
 pub mod tasks;
 pub mod picker;
 pub mod navigation;
+pub mod operations;
+pub mod scan;
+pub mod plugins;
+pub mod generated;
+pub mod duplicates;
 use std::{ffi::{OsStr, OsString}, fs, io, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::SystemTime};
 
 fn invalid(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, msg) }
@@ -39,6 +44,20 @@ fn entry_from_metadata(path:PathBuf,m:fs::Metadata)->Entry{
     Entry{path,name,kind:k,size:(k==Kind::File).then_some(m.len()),modified:m.modified().ok(),readonly:m.permissions().readonly(),hidden}
 }
 pub fn properties(path:&Path)->io::Result<Entry>{Ok(entry_from_metadata(path.to_owned(),fs::symlink_metadata(path)?))}
+
+/// Explicit content reads must not hydrate offline/cloud placeholders.
+/// Metadata-only browsing remains independent of this policy.
+pub fn check_content_read(path:&Path)->io::Result<()>{
+    let m=fs::symlink_metadata(path)?;
+    if kind(&m)!=Kind::File{return Err(unsupported("content read requires a regular file"));}
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes()&(0x1000|0x40000|0x400000)!=0{
+            return Err(unsupported("offline or recall-on-access content; explicit hydration is not implemented"));
+        }
+    }
+    Ok(())
+}
 
 fn hidden(path:&Path,m:&fs::Metadata)->bool {
     #[cfg(windows)] { use std::os::windows::fs::MetadataExt; let _=path; m.file_attributes() & 2 != 0 }
@@ -185,6 +204,31 @@ impl CopyObserver for NoopObserver{}
 fn check_cancel(observer:&dyn CopyObserver)->io::Result<()>{
     if observer.cancelled(){Err(io::Error::new(io::ErrorKind::Interrupted,"operation cancelled"))}else{Ok(())}
 }
+/// Cross-volume destructive moves require a consistent source-tree identity snapshot.
+/// This detects ordinary concurrent mutation; it is not an OS-level exclusive lock.
+/// Explicit bounds prevent an enormous tree from exhausting memory before a copy.
+#[cfg(windows)]
+fn tree_stamp(root:&Path,observer:&dyn CopyObserver)->io::Result<std::collections::BTreeMap<PathBuf,tasks::Stamp>>{
+    let mut snapshot=std::collections::BTreeMap::new();
+    let mut pending=vec![root.to_owned()];
+    let mut budget=0usize;
+    while let Some(path)=pending.pop(){
+        check_cancel(observer)?;
+        let rel=path.strip_prefix(root).map_err(|_|invalid("source escaped root"))?.to_owned();
+        budget=budget.saturating_add(rel.as_os_str().len()+128);
+        if budget>64*1024*1024||snapshot.len()>=500_000{return Err(unsupported("source tree too large for guarded cross-volume move; use copy first"));}
+        let entry=properties(&path)?;
+        let stamp=tasks::Stamp::read(&path)?;
+        snapshot.insert(rel,stamp);
+        if entry.kind==Kind::Directory{
+            for item in fs::read_dir(&path)?{
+                if pending.len()>=500_000{return Err(unsupported("source tree exceeds guarded traversal budget"));}
+                pending.push(item?.path());
+            }
+        }
+    }
+    Ok(snapshot)
+}
 pub fn move_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {
     move_path_observed(src,dst,&mut NoopObserver)
 }
@@ -226,11 +270,13 @@ pub fn move_path_observed(src:&Path,dst:&Path,observer:&mut dyn CopyObserver)->i
             #[cfg(windows)] {
                 platform::can_recycle(&src)?;
                 platform::verify_cross_volume_eligible(&src,observer)?;
-                let identity=platform::identity(&src)?;
+                let snapshot=tree_stamp(&src,observer)?;
                 copy_path_observed(&src,&dst,observer)?;
                 verify_tree_observed(&src,&dst,observer).map_err(|e| io::Error::other(format!("destination retained; source retained: verification failed: {e}")))?;
                 if observer.cancelled(){return Err(io::Error::other("destination retained; source retained: cancelled before recycling"));}
-                if platform::identity(&src)?!=identity{return Err(io::Error::other("destination retained; source identity changed before recycling"));}
+                platform::verify_cross_volume_eligible(&src,observer).map_err(|e|io::Error::other(format!("destination retained; source retained: final preflight failed: {e}")))?;
+                if tree_stamp(&src,observer)?!=snapshot{return Err(io::Error::other("destination retained; source tree changed before recycling"));}
+                check_cancel(observer)?;
                 recycle(&src).map_err(|e| io::Error::other(format!("destination retained; source recycling not confirmed: {e}")))?;
                 Ok(dst)
             }
@@ -310,37 +356,42 @@ fn copy_regular_observed(src:&Path,dst:&Path,meta:&fs::Metadata,observer:&mut dy
 }
 fn copy_node(src: &Path, dst: &Path,observer:&mut dyn CopyObserver) -> io::Result<()> {
     // Depth-first traversal with explicit frames, not unbounded Rust recursion.
-    enum Step { Visit(PathBuf,PathBuf), Directory{source:PathBuf,target:PathBuf,meta:fs::Metadata,children:fs::ReadDir} }
+    enum Step { Visit(PathBuf,PathBuf), Directory{source:PathBuf,target:PathBuf,meta:fs::Metadata,identity:(u64,u64),children:fs::ReadDir} }
     let mut stack=vec![Step::Visit(src.to_owned(),dst.to_owned())];
     while let Some(step)=stack.pop(){check_cancel(observer)?;match step{
         Step::Visit(source,target)=>{
             let before=fs::symlink_metadata(&source)?;
             match kind(&before){
                 Kind::File=>{
+                    let identity=platform::identity(&source)?;
                     let len=copy_regular_observed(&source,&target,&before,observer)?;
                     let after=fs::symlink_metadata(&source)?;
-                    if len!=before.len()||before.len()!=after.len()||before.modified().ok()!=after.modified().ok()||kind(&after)!=Kind::File{
+                    if len!=before.len()||before.len()!=after.len()||before.modified().ok()!=after.modified().ok()||kind(&after)!=Kind::File||platform::identity(&source)?!=identity{
                         return Err(io::Error::other("source changed during copy"));
                     }
                     // Windows native copy preserves file timestamps and attributes.
                     #[cfg(not(windows))] preserve_times(&target,&before,false)?;
                 }
                 Kind::Directory=>{
+                    let identity=platform::identity(&source)?;
                     fs::create_dir(&target)?;
                     let children=fs::read_dir(&source)?;
-                    stack.push(Step::Directory{source,target,meta:before,children});
+                    stack.push(Step::Directory{source,target,meta:before,identity,children});
                 }
                 _=>return Err(unsupported("copy refuses links, reparse points and special files")),
             }
         }
-        Step::Directory{source,target,meta,mut children}=>{
+        Step::Directory{source,target,meta,identity,mut children}=>{
+            if platform::identity(&source)?!=identity{return Err(io::Error::other("source directory identity changed during copy"));}
             if let Some(entry)=children.next(){
                 let e=entry?;let child=Step::Visit(e.path(),target.join(e.file_name()));
-                stack.push(Step::Directory{source,target,meta,children});stack.push(child);
+                stack.push(Step::Directory{source,target,meta,identity,children});stack.push(child);
             }else{
+                #[cfg(windows)] platform::copy_directory_streams(&source,&target,observer)?;
                 let after=fs::symlink_metadata(&source)?;
-                if kind(&after)!=Kind::Directory||after.modified().ok()!=meta.modified().ok(){return Err(io::Error::other("source directory changed during copy"));}
+                if kind(&after)!=Kind::Directory||after.modified().ok()!=meta.modified().ok()||platform::identity(&source)?!=identity{return Err(io::Error::other("source directory changed during copy"));}
                 preserve_times(&target,&meta,true)?;
+                #[cfg(windows)] platform::preserve_directory_attributes(&target,&meta)?;
                 #[cfg(unix)] fs::set_permissions(&target,meta.permissions())?;
             }
         }
@@ -348,7 +399,7 @@ fn copy_node(src: &Path, dst: &Path,observer:&mut dyn CopyObserver) -> io::Resul
     Ok(())
 }
 /// Copies regular contents into staging, then publishes without overwrite.
-/// Full ACL, directory ADS and hostile concurrent modification are not certified.
+/// Full ACL and hostile concurrent modification are not certified.
 pub fn copy_path(src: &Path, dst: &Path) -> io::Result<PathBuf> {copy_path_observed(src,dst,&mut NoopObserver)}
 pub fn copy_path_observed(src:&Path,dst:&Path,observer:&mut dyn CopyObserver)->io::Result<PathBuf>{
     check_cancel(observer)?;
@@ -370,17 +421,18 @@ pub fn delete_permanent(path: &Path, recursive: bool) -> io::Result<()> {
         Kind::File => fs::remove_file(src),
         Kind::Directory if recursive => {
             // Reject unsupported entries before attempting recursive removal.
-            fn validate(p: &Path) -> io::Result<()> {
-                for e in fs::read_dir(p)? {
+            let identity=platform::identity(&src)?;
+            let mut pending=vec![src.clone()];
+            while let Some(p)=pending.pop(){
+                for e in fs::read_dir(&p)? {
                     let e = e?;
                     match kind(&fs::symlink_metadata(e.path())?) {
-                        Kind::File => (), Kind::Directory => validate(&e.path())?,
+                        Kind::File => (), Kind::Directory => pending.push(e.path()),
                         _ => return Err(unsupported("recursive deletion refuses links and reparse points")),
                     }
                 }
-                Ok(())
             }
-            validate(&src)?;
+            if platform::identity(&src)?!=identity{return Err(io::Error::other("delete target changed during validation"));}
             fs::remove_dir_all(src)
         }
         Kind::Directory => fs::remove_dir(src),
@@ -479,6 +531,7 @@ impl Navigator {
         let p = Self::directory(&self.current.join(path))?;
         if !path_eq(&p,&self.current) {
             self.back.push(std::mem::replace(&mut self.current,p));
+            if self.back.len()>256 { self.back.remove(0); }
             self.forward.clear();
         }
         Ok(())
@@ -491,19 +544,21 @@ impl Navigator {
         let p = Self::directory(self.back.last().ok_or_else(|| invalid("no back history"))?)?;
         self.back.pop();
         self.forward.push(std::mem::replace(&mut self.current,p));
+        if self.forward.len()>256 { self.forward.remove(0); }
         Ok(())
     }
     pub fn forward(&mut self) -> io::Result<()> {
         let p = Self::directory(self.forward.last().ok_or_else(|| invalid("no forward history"))?)?;
         self.forward.pop();
         self.back.push(std::mem::replace(&mut self.current,p));
+        if self.back.len()>256 { self.back.remove(0); }
         Ok(())
     }
 }
 #[derive(Debug, Clone, Copy)]
 pub enum ClipboardMode { Copy, Cut }
 #[derive(Debug)]
-pub struct Clipboard { mode: ClipboardMode, paths: Vec<PathBuf> }
+pub struct Clipboard { mode: ClipboardMode, paths: Vec<PathBuf>, stamps: std::collections::HashMap<PathBuf,tasks::Stamp> }
 impl Clipboard {
     pub fn new(mode: ClipboardMode, paths: Vec<PathBuf>) -> io::Result<Self> {
         let mut normalized = Vec::new();
@@ -517,7 +572,8 @@ impl Clipboard {
                 return Err(invalid("overlapping clipboard selections"));
             }
         }
-        Ok(Self { mode, paths: normalized })
+        let stamps=normalized.iter().map(|p|Ok((p.clone(),tasks::Stamp::read(p)?))).collect::<io::Result<_>>()?;
+        Ok(Self { mode, paths: normalized,stamps })
     }
     pub fn paths(&self)->&[PathBuf]{&self.paths}
     pub fn mode(&self)->ClipboardMode{self.mode}
@@ -525,11 +581,14 @@ impl Clipboard {
         let mut results = Vec::new();
         let mut pending = Vec::new();
         for p in std::mem::take(&mut self.paths) {
-            let r = match p.file_name() {
+            let r = if !self.stamps.get(&p).is_some_and(|s|s.matches(&p)) {
+                Err(io::Error::other("clipboard source changed; copy or cut it again"))
+            } else { match p.file_name() {
                 Some(n) => match self.mode { ClipboardMode::Copy => copy_path(&p,&dir.join(n)), ClipboardMode::Cut => move_path(&p,&dir.join(n)) },
                 None => Err(invalid("missing source name")),
-            };
+            }};
             if matches!(self.mode,ClipboardMode::Copy) || r.is_err() { pending.push(p.clone()); }
+            else { self.stamps.remove(&p); }
             results.push((p,r));
         }
         self.paths = pending;

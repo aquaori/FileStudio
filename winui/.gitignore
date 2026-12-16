@@ -1,0 +1,8 @@
+.tools/
+bin/
+obj/
+bridge/target/
+artifacts/
+test-results/
+*.user
+*.log

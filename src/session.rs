@@ -41,8 +41,8 @@ impl Tabs{
     pub fn close_others(&mut self)->usize{let mut n=0;let mut i=self.tabs.len();while i>0{i-=1;if i!=self.active&&!self.tabs[i].pinned&&self.close(i,false).is_ok(){n+=1;}}n}
     pub fn current(&self)->&Tab{&self.tabs[self.active]}
     pub fn current_mut(&mut self)->&mut Tab{&mut self.tabs[self.active]}
-    pub fn add(&mut self,path:&Path)->io::Result<usize>{self.tabs.push(Tab::new(path)?);self.active=self.tabs.len()-1;Ok(self.active)}
-    pub fn duplicate(&mut self)->usize{self.tabs.push(self.current().clone());self.active=self.tabs.len()-1;self.active}
+    pub fn add(&mut self,path:&Path)->io::Result<usize>{self.insert_tab(Tab::new(path)?)}
+    pub fn duplicate(&mut self)->usize{if self.tabs.len()<64{self.tabs.push(self.current().clone());self.active=self.tabs.len()-1;}self.active}
     pub fn activate(&mut self,index:usize)->io::Result<()> {if index>=self.tabs.len(){return Err(super::invalid("invalid tab"));}self.active=index;Ok(())}
     pub fn close(&mut self,index:usize,force:bool)->io::Result<()>{
         if self.tabs.len()==1||index>=self.tabs.len(){return Err(super::invalid("cannot close tab"));}
@@ -50,7 +50,7 @@ impl Tabs{
         self.closed.push_back(self.tabs.remove(index));while self.closed.len()>32{self.closed.pop_front();}
         if self.active>index{self.active-=1;}else if self.active==index{self.active=index.min(self.tabs.len()-1);}Ok(())
     }
-    pub fn restore(&mut self)->bool{if let Some(t)=self.closed.pop_back(){self.tabs.push(t);self.active=self.tabs.len()-1;true}else{false}}
+    pub fn restore(&mut self)->bool{if self.tabs.len()>=64{return false;}if let Some(t)=self.closed.pop_back(){self.tabs.push(t);self.active=self.tabs.len()-1;true}else{false}}
     pub fn reorder(&mut self,from:usize,to:usize)->io::Result<()>{
         if from>=self.tabs.len()||to>=self.tabs.len(){return Err(super::invalid("invalid tab index"));}
         let t=self.tabs.remove(from);self.tabs.insert(to,t);

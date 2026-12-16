@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "File Studio main window; filesystem operations use the typed application commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

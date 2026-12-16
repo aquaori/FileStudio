@@ -1,6 +1,6 @@
 # File Studio — core desktop candidate
 
-Dependency-free Rust filesystem engine with a native Win32 verification desktop. No plugin runtime or business plugins. The desktop is a functional implementation of the core browsing modes, not the final GPUI/high-fidelity PRD visual design.
+Dependency-free Rust filesystem engine, official plugin host and a native Win32 verification desktop. A separate Tauri 2 + Microsoft Fluent UI React candidate in `ui/` is the new visual implementation; final framework acceptance depends on measured resource use and full interaction parity. See `docs/PRD-v1.3.md` and `docs/plugin-runtime.md`.
 
 ## Build
 ```
@@ -9,6 +9,17 @@ cargo build --release --locked --offline
 ```
 
 On Windows, launch `file-studio-desktop.exe`; `file-studio.exe --help` provides the CLI. Test with disposable files. More and Settings expose secondary commands, layout/view switching, favorites, history and session persistence. Ctrl+K searches commands, locations and currently loaded files. Ctrl+L edits the address. Local recent-history tracking and layout persistence are opt-in.
+
+## Fluent desktop candidate (Windows)
+
+```powershell
+cd ui
+npm ci
+npm run desktop:build
+node scripts/native-smoke.mjs
+```
+
+Executable: `ui/src-tauri/target/release/file-studio-ui.exe`. The first build requires Node.js, Rust/MSVC and the Windows WebView2 runtime. The native smoke uses disposable fixture data and an isolated app profile, and writes actual WebView2 screenshots plus a process-tree report under `ui/test-results/native/`. The legacy Win32 binary is preserved as a verification and picker fallback. No system default is changed.
 
 ## Verified executable revision
 

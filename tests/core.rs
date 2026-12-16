@@ -10,6 +10,156 @@ impl Temp {
     fn p(&self,n:&str)->PathBuf { self.0.join(n) }
 }
 impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
+#[test]
+fn selected_identity_survives_rename_not_replacement(){
+    use file_studio::operations::Selected;
+    let t=Temp::new();fs::write(t.p("before"),b"original").unwrap();
+    let s=Selected::capture(&t.p("before")).unwrap();
+    fs::rename(t.p("before"),t.p("after")).unwrap();
+    fs::write(t.p("before"),b"replacement").unwrap();
+    let visible=list(&t.0,Sort::Name,false,None).unwrap();
+    assert_eq!(s.restore(&visible).unwrap().unwrap().path,t.p("after").canonicalize().unwrap());
+    assert!(s.restore(&list(&t.0,Sort::Name,false,Some("before")).unwrap()).unwrap().is_none());
+    fs::hard_link(t.p("after"),t.p("alias")).unwrap();
+    assert!(s.restore(&list(&t.0,Sort::Name,false,None).unwrap()).unwrap().is_none());
+}
+#[test]
+fn crash_after_mutation_before_journal_result(){
+    use file_studio::tasks::{Plan,Action,journal::Journal};
+    const ENV:&str="FILESTUDIO_CRASH_TEST_FIXTURE";
+    if let Some(root)=std::env::var_os(ENV){
+        let root=PathBuf::from(root);let j=Journal::new(root.join("journal"));
+        let p=Plan::existing(Action::Move,root.join("source"),Some(root.join("target"))).unwrap();
+        let _ticket=j.begin(&p).unwrap();move_path(&p.source,p.target.as_ref().unwrap()).unwrap();
+        std::process::exit(93);
+    }
+    let t=Temp::new();fs::write(t.p("source"),b"do not lose").unwrap();
+    let status=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","crash_after_mutation_before_journal_result","--nocapture"]).env(ENV,&t.0).status().unwrap();
+    assert_eq!(status.code(),Some(93));
+    let j=Journal::new(t.p("journal"));let recovery=j.load().unwrap();
+    assert_eq!(recovery.pending.len(),1);assert_eq!(recovery.records.len(),0);
+    assert!(recovery.pending[0].inspect().contains("destination: present"));
+    assert_eq!(fs::read(t.p("target")).unwrap(),b"do not lose");
+    assert!(!t.p("source").exists());assert_eq!(j.clear_completed().unwrap(),0);
+    assert_eq!(j.load().unwrap().pending.len(),1);
+}
+#[test]
+fn crash_during_generated_staging_is_inspectable(){
+    use file_studio::{generated::StagedOutput,tasks::{Action,journal::Journal}};
+    const ENV:&str="FILESTUDIO_GENERATION_CRASH_FIXTURE";
+    if let Some(root)=std::env::var_os(ENV){
+        let root=PathBuf::from(root);
+        let stage=StagedOutput::new_tracked(&root.join("result.zip"),&Journal::new(root.join("journal"))).unwrap();
+        fs::write(stage.payload(),b"partial unverified output").unwrap();
+        std::process::exit(94);
+    }
+    let t=Temp::new();
+    let status=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","crash_during_generated_staging_is_inspectable","--nocapture"]).env(ENV,&t.0).status().unwrap();
+    assert_eq!(status.code(),Some(94));
+    let journal=Journal::new(t.p("journal"));
+    let recovered=journal.load().unwrap();
+    assert_eq!(recovered.pending.len(),1);
+    let pending=&recovered.pending[0];
+    assert_eq!(pending.plan.action,Action::GenerateStaging);
+    assert!(pending.inspect().contains("Staging identity confirmed: true"));
+    assert_eq!(fs::read(pending.plan.source.join("payload")).unwrap(),b"partial unverified output");
+    assert!(!t.p("result.zip").exists());
+    assert_eq!(journal.clear_completed().unwrap(),0);
+}
+#[test]
+fn pause_checkpoint_resumes_or_cancels_without_deadlock(){
+    use file_studio::tasks::Cancel;
+    use std::time::{Duration,Instant};
+    let control=Cancel::default();
+    for cancel in [false,true]{
+        control.pause();let worker=control.clone();
+        let h=std::thread::spawn(move||worker.checkpoint());
+        let deadline=Instant::now()+Duration::from_secs(2);
+        while !control.paused()&&Instant::now()<deadline{std::thread::sleep(Duration::from_millis(1));}
+        assert!(control.paused()&&!h.is_finished());
+        if cancel{control.cancel();}else{control.resume();}
+        assert_eq!(h.join().unwrap(),cancel);
+        assert!(!control.paused());
+    }
+}
+#[test]
+fn prepared_transfer_keeps_both_and_never_overwrites() {
+    use file_studio::{operations::*,tasks::{Cancel,journal::Journal}};
+    let t=Temp::new();create_directory(&t.p("in")).unwrap();create_directory(&t.p("out")).unwrap();
+    fs::write(t.p("in/a.txt"),b"source").unwrap();fs::write(t.p("out/a.txt"),b"existing").unwrap();
+    let paths=vec![t.p("in/a.txt")];let j=Journal::new(t.p("journal"));
+    assert!(PreparedTransfer::prepare(&paths,&t.p("out"),Transfer::Copy,Collision::Reject).is_err());
+    let skip=PreparedTransfer::prepare(&paths,&t.p("out"),Transfer::Copy,Collision::Skip).unwrap().execute(&j,&Cancel::default(),|_,_,_|{});
+    assert_eq!(skip.skipped.len(),1);assert!(skip.records.is_empty());
+    let plan=PreparedTransfer::prepare(&paths,&t.p("out"),Transfer::Copy,Collision::KeepBoth).unwrap();
+    assert_eq!(plan.preview().next().unwrap().destination.file_name(),Some(OsStr::new("a (2).txt")));
+    let result=plan.execute(&j,&Cancel::default(),|_,_,_|{});
+    assert!(result.records[0].result.is_ok());assert_eq!(fs::read(t.p("out/a.txt")).unwrap(),b"existing");
+    assert_eq!(fs::read(t.p("out/a (2).txt")).unwrap(),b"source");
+    let plan=PreparedTransfer::prepare(&paths,&t.p("out"),Transfer::Copy,Collision::KeepBoth).unwrap();
+    fs::write(t.p("out/a (3).txt"),b"new collision").unwrap();
+    let result=plan.execute(&j,&Cancel::default(),|_,_,_|{});
+    assert!(result.records[0].result.is_err());assert_eq!(fs::read(t.p("out/a (3).txt")).unwrap(),b"new collision");
+    assert_eq!(j.load().unwrap().records.len(),2);
+}
+#[test]
+fn transfer_rejects_replaced_destination_and_stale_selection() {
+    use file_studio::{operations::*,tasks::{Action,Cancel,journal::Journal}};
+    let t=Temp::new();create_directory(&t.p("out")).unwrap();fs::write(t.p("a"),b"original").unwrap();
+    let selection=Selected::capture(&t.p("a")).unwrap();
+    let mut clip=Clipboard::new(ClipboardMode::Cut,vec![t.p("a")]).unwrap();
+    let plan=PreparedTransfer::prepare(&[t.p("a")],&t.p("out"),Transfer::Move,Collision::Reject).unwrap();
+    fs::rename(t.p("out"),t.p("old-out")).unwrap();create_directory(&t.p("out")).unwrap();
+    let r=plan.execute(&Journal::new(t.p("journal")),&Cancel::default(),|_,_,_|{});
+    assert_eq!(r.unstarted,1);assert!(r.records.is_empty());assert!(t.p("a").exists());
+    fs::rename(t.p("a"),t.p("old-a")).unwrap();fs::write(t.p("a"),b"replacement").unwrap();
+    assert!(selection.plan(Action::Recycle,None).is_err());assert!(clip.paste(&t.p("out"))[0].1.is_err());assert!(!t.p("out/a").exists());
+}
+#[test]
+fn guarded_group_rejects_replaced_created_folder(){
+    use file_studio::tasks::*;
+    let t=Temp::new();fs::write(t.p("source"),b"keep").unwrap();
+    let plans=vec![Plan::create(t.p("group"),true),Plan::existing(Action::Move,t.p("source"),Some(t.p("group/source"))).unwrap()];
+    let n=run_batch_guarded(plans,&Cancel::default(),true,|n,r|{
+        assert!(r.result.is_ok());if n==1{fs::rename(t.p("group"),t.p("original-group")).unwrap();create_directory(&t.p("group")).unwrap();}
+    });
+    assert_eq!(n,1);assert!(t.p("source").exists());assert!(!t.p("group/source").exists());
+}
+#[test]
+fn missing_source_stamp_is_rejected(){
+    use file_studio::tasks::*;
+    let t=Temp::new();fs::write(t.p("source"),b"keep").unwrap();
+    let mut p=Plan::existing(Action::Move,t.p("source"),Some(t.p("target"))).unwrap();p.expected=None;
+    assert!(run(p).result.is_err());assert!(t.p("source").exists());assert!(!t.p("target").exists());
+}
+#[test]
+fn scan_depth_limit_cancel_and_omission(){
+    use file_studio::{scan::*,tasks::Cancel};
+    let t=Temp::new();create_directory(&t.p("sub")).unwrap();fs::write(t.p("sub/b"),b"b").unwrap();fs::write(t.p("a"),b"a").unwrap();
+    let c=Cancel::default();let mut rows=Vec::new();
+    let s=walk(&t.0,Limits{max_depth:1,max_entries:100,include_hidden:true},&c,|e,_|rows.push(e.name.clone()),|_|{}).unwrap();
+    assert_eq!(s.files,1);assert_eq!(s.directories,1);assert_eq!(s.depth_limited,1);assert_eq!(rows.len(),2);
+    let s=walk(&t.0,Limits{max_depth:64,max_entries:1,include_hidden:true},&c,|_,_|{},|_|{}).unwrap();assert!(s.truncated);
+    let s=walk(&t.0,Limits::default(),&c,|_,_|c.cancel(),|_|{}).unwrap();assert!(s.cancelled);
+}
+#[test]
+fn tab_capacity_is_enforced_at_runtime(){
+    use file_studio::session::Tabs;let t=Temp::new();let mut tabs=Tabs::new(&t.0).unwrap();
+    for _ in 1..64{tabs.duplicate();}assert_eq!(tabs.tabs.len(),64);assert!(tabs.add(&t.0).is_err());tabs.duplicate();assert_eq!(tabs.tabs.len(),64);
+    assert!(tabs.encode().is_ok());tabs.close(0,false).unwrap();tabs.duplicate();assert!(!tabs.restore());assert_eq!(tabs.tabs.len(),64);
+}
+#[cfg(windows)]
+#[test]
+fn directory_named_streams_preserved_by_copy(){
+    let t=Temp::new();create_directory(&t.p("original")).unwrap();
+    fs::write(t.p("original/child.txt"),b"content").unwrap();
+    let mut stream=t.p("original").into_os_string();stream.push(":filestudio-test");
+    fs::write(PathBuf::from(stream),b"directory metadata").unwrap();
+    copy_path(&t.p("original"),&t.p("copy")).unwrap();
+    verify_tree(&t.p("original"),&t.p("copy")).unwrap();
+    let mut stream=t.p("copy").into_os_string();stream.push(":filestudio-test");
+    assert_eq!(fs::read(PathBuf::from(stream)).unwrap(),b"directory metadata");
+}
 #[test] fn browse_unicode_and_metadata() {
     let t=Temp::new(); fs::write(t.p("资料.txt"),b"abc").unwrap(); create_directory(&t.p("sub")).unwrap();
     let r=list(&t.0,Sort::Name,false,None).unwrap();

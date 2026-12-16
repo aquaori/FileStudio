@@ -29,7 +29,7 @@ impl Enc{
             self.byte(s.modified.is_some() as u8);if let Some(t)=s.modified{self.time(t);}
         }
     }
-    fn action(&mut self,a:Action){self.byte(match a{Action::CreateFile=>0,Action::CreateDir=>1,Action::Copy=>2,Action::Move=>3,Action::Recycle=>4,Action::PermanentDelete=>5,Action::Undo=>6,Action::UndoCopy=>7});}
+    fn action(&mut self,a:Action){self.byte(match a{Action::CreateFile=>0,Action::CreateDir=>1,Action::Copy=>2,Action::Move=>3,Action::Recycle=>4,Action::PermanentDelete=>5,Action::Undo=>6,Action::UndoCopy=>7,Action::PublishGenerated=>8,Action::GenerateStaging=>9});}
     fn intent(&mut self,i:Intent){self.byte(match i{Intent::Normal=>0,Intent::Undo=>1,Intent::Redo=>2});}
 }
 struct Dec<'a>{b:&'a[u8],at:usize}
@@ -49,7 +49,7 @@ impl<'a>Dec<'a>{
     fn optional_path(&mut self)->io::Result<Option<PathBuf>>{if self.flag()?{Ok(Some(self.path()?))}else{Ok(None)}}
     fn stamp(&mut self)->io::Result<Option<Stamp>>{if !self.flag()?{return Ok(None);}let id=(self.u64()?,self.u64()?);let kind=match self.byte()?{0=>Kind::Directory,1=>Kind::File,2=>Kind::Link,3=>Kind::Other,_=>return Err(core::invalid("invalid stamp kind"))};
         let size=if self.flag()?{Some(self.u64()?)}else{None};let modified=if self.flag()?{Some(self.time()?)}else{None};Ok(Some(Stamp{id,kind,size,modified}))}
-    fn action(&mut self)->io::Result<Action>{match self.byte()?{0=>Ok(Action::CreateFile),1=>Ok(Action::CreateDir),2=>Ok(Action::Copy),3=>Ok(Action::Move),4=>Ok(Action::Recycle),5=>Ok(Action::PermanentDelete),6=>Ok(Action::Undo),7=>Ok(Action::UndoCopy),_=>Err(core::invalid("unknown journal action"))}}
+    fn action(&mut self)->io::Result<Action>{match self.byte()?{0=>Ok(Action::CreateFile),1=>Ok(Action::CreateDir),2=>Ok(Action::Copy),3=>Ok(Action::Move),4=>Ok(Action::Recycle),5=>Ok(Action::PermanentDelete),6=>Ok(Action::Undo),7=>Ok(Action::UndoCopy),8=>Ok(Action::PublishGenerated),9=>Ok(Action::GenerateStaging),_=>Err(core::invalid("unknown journal action"))}}
     fn intent(&mut self)->io::Result<Intent>{match self.byte()?{0=>Ok(Intent::Normal),1=>Ok(Intent::Undo),2=>Ok(Intent::Redo),_=>Err(core::invalid("unknown journal intent"))}}
     fn end(&self)->io::Result<()>{if self.at==self.b.len(){Ok(())}else{Err(core::invalid("trailing journal data"))}}
 }
@@ -124,6 +124,10 @@ impl Journal{
 }
 impl Pending{
     pub fn inspect(&self)->String{
+        if self.plan.action==Action::GenerateStaging{
+            let same=core::platform::identity(&self.plan.source).ok().zip(self.plan.expected.as_ref()).is_some_and(|(id,s)|id==s.identity());
+            return format!("Generated staging (inspection only)\n{}\nStaging identity confirmed: {}\nPlanned output: {}\nNo automatic publication or deletion.",self.plan.source.display(),same,self.plan.target.as_ref().map(|p|p.display().to_string()).unwrap_or_default());
+        }
         let source=match fs::symlink_metadata(&self.plan.source){Ok(_)=>if self.plan.expected.as_ref().is_some_and(|s|s.matches(&self.plan.source)){"present (same recorded identity)"}else{"present (identity not confirmed)"},Err(e) if e.kind()==io::ErrorKind::NotFound=>"missing",Err(_)=>"unavailable"};
         let dest=self.plan.target.as_ref().map(|p|match fs::symlink_metadata(p){Ok(_)=>"present",Err(e) if e.kind()==io::ErrorKind::NotFound=>"missing",Err(_)=>"unavailable"}).unwrap_or("n/a");
         let mut s=format!("{:?}\n{}\nSource: {source}; destination: {dest}",self.plan.action,self.plan.source.display());

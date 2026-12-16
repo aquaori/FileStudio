@@ -9,8 +9,16 @@ impl Stamp {
     pub fn read(p:&Path)->io::Result<Self>{let e=core::properties(p)?;if !matches!(e.kind,Kind::File|Kind::Directory){return Err(core::unsupported("not a regular item"));}
         Ok(Self{id:core::platform::identity(p)?,kind:e.kind,size:e.size,modified:e.modified})}
     pub fn matches(&self,p:&Path)->bool{Self::read(p).is_ok_and(|x| x==*self)}
+    pub fn identity(&self)->(u64,u64){self.id}
+    pub fn matches_entry_metadata(&self,e:&core::Entry)->bool{self.kind==e.kind&&self.size==e.size&&self.modified==e.modified}
+    /// Stable identity/metadata fingerprint for durable recovery manifests.
+    /// This is a change detector, not a cryptographic content hash.
+    pub fn fingerprint(&self)->String{
+        let time=self.modified.map(|t|match t.duration_since(std::time::UNIX_EPOCH){Ok(d)=>format!("+{}",d.as_nanos()),Err(e)=>format!("-{}",e.duration().as_nanos())}).unwrap_or_else(||"?".into());
+        format!("{}:{}:{:?}:{:?}:{}",self.id.0,self.id.1,self.kind,self.size,time)
+    }
 }
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum Action{CreateFile,CreateDir,Copy,Move,Recycle,PermanentDelete,Undo,UndoCopy}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum Action{CreateFile,CreateDir,Copy,Move,Recycle,PermanentDelete,Undo,UndoCopy,PublishGenerated,GenerateStaging}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum Intent{Normal,Undo,Redo}
 #[derive(Debug,Clone)]
 pub struct Plan{pub action:Action,pub source:PathBuf,pub target:Option<PathBuf>,pub expected:Option<Stamp>,pub recursive:bool,pub reference:Option<Stamp>,pub intent:Intent}
@@ -53,6 +61,8 @@ impl Record{
 }
 fn execute(p:&Plan,observer:&mut dyn core::CopyObserver)->io::Result<Option<PathBuf>>{
     if observer.cancelled(){return Err(io::Error::new(io::ErrorKind::Interrupted,"task cancelled"));}
+    if !matches!(p.action,Action::CreateFile|Action::CreateDir)&&p.expected.is_none(){return Err(core::invalid("existing-object operation requires a source stamp"));}
+    if matches!(p.action,Action::CreateFile|Action::CreateDir|Action::Recycle|Action::PermanentDelete)&&p.target.is_some(){return Err(core::invalid("unexpected operation destination"));}
     if let Some(expected)=&p.expected{if !expected.matches(&p.source){return Err(io::Error::other("source changed since operation was planned"));}}
     let dst=||p.target.as_ref().ok_or_else(||core::invalid("missing destination"));
     match p.action{
@@ -60,6 +70,13 @@ fn execute(p:&Plan,observer:&mut dyn core::CopyObserver)->io::Result<Option<Path
         Action::CreateDir=>core::create_directory(&p.source).map(Some),
         Action::Copy=>core::copy_path_observed(&p.source,dst()?,observer).map(Some),
         Action::Move=>core::move_path_observed(&p.source,dst()?,observer).map(Some),
+        Action::PublishGenerated=>{
+            let dest=core::target(dst()?)?;
+            core::absent(&dest)?;
+            core::publish(&p.source,&dest)?;
+            Ok(Some(dest))
+        }
+        Action::GenerateStaging=>Err(core::unsupported("generated staging is inspection-only")),
         Action::Recycle=>core::recycle(&p.source).map(|_|None),
         Action::PermanentDelete=>core::delete_permanent(&p.source,p.recursive).map(|_|None),
         Action::UndoCopy=>{
@@ -121,8 +138,26 @@ impl History {
         p.intent=Intent::Redo;Ok(p)
     }
 }
-#[derive(Clone,Default)]pub struct Cancel(Arc<AtomicBool>);
-impl Cancel{pub fn cancel(&self){self.0.store(true,Ordering::Release);}pub fn requested(&self)->bool{self.0.load(Ordering::Acquire)}}
+#[derive(Default)]struct Control{cancelled:AtomicBool,pause:AtomicBool,waiting:AtomicBool,gate:std::sync::Mutex<()>,changed:std::sync::Condvar}
+#[derive(Clone,Default)]pub struct Cancel(Arc<Control>);
+impl Cancel{
+    pub fn cancel(&self){let _g=self.0.gate.lock().unwrap_or_else(|e|e.into_inner());self.0.cancelled.store(true,Ordering::Release);self.0.changed.notify_all();}
+    pub fn requested(&self)->bool{self.0.cancelled.load(Ordering::Acquire)}
+    pub fn pause(&self){let _g=self.0.gate.lock().unwrap_or_else(|e|e.into_inner());self.0.pause.store(true,Ordering::Release);}
+    pub fn resume(&self){let _g=self.0.gate.lock().unwrap_or_else(|e|e.into_inner());self.0.pause.store(false,Ordering::Release);self.0.changed.notify_all();}
+    pub fn pause_requested(&self)->bool{self.0.pause.load(Ordering::Acquire)}
+    pub fn paused(&self)->bool{self.0.waiting.load(Ordering::Acquire)}
+    /// Worker-only safe point. Status and cancellation remain nonblocking.
+    /// No interruption of atomic rename, Shell recycle, or journal publication.
+    pub fn checkpoint(&self)->bool{
+        if !self.pause_requested(){return self.requested();}
+        let mut g=self.0.gate.lock().unwrap_or_else(|e|e.into_inner());
+        if self.pause_requested()&&!self.requested(){self.0.waiting.store(true,Ordering::Release);}
+        while self.pause_requested()&&!self.requested(){g=self.0.changed.wait(g).unwrap_or_else(|e|e.into_inner());}
+        self.0.waiting.store(false,Ordering::Release);
+        self.requested()
+    }
+}
 pub fn run_batch(plans:Vec<Plan>,cancel:&Cancel,mut emit:impl FnMut(usize,Record))->usize{
     run_batch_guarded(plans,cancel,false,&mut emit)
 }
@@ -136,13 +171,20 @@ pub fn run_batch_observed(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,emi
 pub fn run_batch_journaled(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,journal:Option<&journal::Journal>,mut emit:impl FnMut(usize,Record),mut progress:impl FnMut(u64,u64))->usize{
     struct Observer<'a,F>{cancel:&'a Cancel,report:&'a mut F,last:std::time::Instant}
     impl<F:FnMut(u64,u64)>core::CopyObserver for Observer<'_,F>{
-        fn cancelled(&self)->bool{self.cancel.requested()}
+        fn cancelled(&self)->bool{self.cancel.checkpoint()}
         fn progress(&mut self,b:u64,t:u64){if b==t||self.last.elapsed()>=std::time::Duration::from_millis(100){(self.report)(b,t);self.last=std::time::Instant::now();}}
     }
     let mut observer=Observer{cancel,report:&mut progress,last:std::time::Instant::now()};
     let mut completed=0;
+    let mut group:Option<(PathBuf,(u64,u64))>=None;
     for p in plans {
-        if cancel.requested(){break;}
+        if cancel.checkpoint(){break;}
+        if guard_creation&&completed>0{
+            let valid=group.as_ref().is_some_and(|(dir,id)|p.action==Action::Move
+                &&p.target.as_ref().and_then(|x|x.parent()).and_then(|x|x.canonicalize().ok()).is_some_and(|parent|core::path_eq(&parent,dir))
+                &&core::platform::identity(dir).is_ok_and(|actual|actual==*id));
+            if !valid{break;}
+        }
         let r=if let Some(j)=journal{
             match j.begin(&p){
                 Ok(ticket)=>{let mut r=run_observed(p,&mut observer);if let Err(e)=j.finish(ticket,&r){r.warning=Some(format!("Filesystem operation completed with result shown; journal completion failed: {e}. Inspect recovery before retrying."));}r}
@@ -150,7 +192,10 @@ pub fn run_batch_journaled(plans:Vec<Plan>,cancel:&Cancel,guard_creation:bool,jo
             }
         }else{run_observed(p,&mut observer)};
         completed+=1;
-        let abort=guard_creation&&completed==1&&(r.action!=Action::CreateDir||r.result.is_err());
+        if guard_creation&&completed==1&&r.action==Action::CreateDir&&r.result.is_ok(){
+            group=r.target.as_ref().zip(r.after.as_ref()).map(|(p,s)|(p.clone(),s.id));
+        }
+        let abort=guard_creation&&completed==1&&group.is_none();
         emit(completed,r);
         if abort{break;}
     }

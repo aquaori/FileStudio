@@ -1,0 +1,78 @@
+name: Native host and WinUI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-native:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${#GITHUB_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unrecognized Git object ID length"; exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install PDF test-only independent oracle
+        run: python -m pip install "PyMuPDF==1.26.7"
+      - run: rustup update stable --no-self-update
+      - name: Build the native Windows product and Win32 baseline
+        shell: pwsh
+        run: |
+          cargo +stable build --release --locked --offline
+          if ($LASTEXITCODE) { throw "Core build failed" }
+          & ./winui/scripts/build.ps1 -InstallSdk
+          if ($LASTEXITCODE) { throw "WinUI build failed" }
+          Set-Location $env:GITHUB_WORKSPACE
+      - name: Native host ABI integration
+        shell: pwsh
+        run: |
+          Copy-Item archive-worker/target/release/file-studio-archive-worker.exe native-bridge/target/release/
+          python native-bridge/tests/smoke.py
+          if ($LASTEXITCODE) { throw "Native bridge ABI smoke failed" }
+          python native-bridge/tests/queue_smoke.py
+          if ($LASTEXITCODE) { throw "Transfer queue ABI smoke failed" }
+          python native-bridge/tests/index_maintenance_smoke.py
+          if ($LASTEXITCODE) { throw "Index maintenance ABI smoke failed" }
+          python native-bridge/tests/sync_smoke.py
+          if ($LASTEXITCODE) { throw "Sync ABI smoke failed" }
+          python native-bridge/tests/archive_formats_smoke.py
+          if ($LASTEXITCODE) { throw "Archive format smoke failed" }
+          python native-bridge/tests/media_smoke.py
+          if ($LASTEXITCODE) { throw "Media worker ABI smoke failed" }
+          python native-bridge/tests/pdf_structure_smoke.py
+          if ($LASTEXITCODE) { throw "PDF structure ABI smoke failed" }
+          python native-bridge/tests/av_smoke.py
+          if ($LASTEXITCODE) { throw "AV worker ABI smoke failed" }
+          python native-bridge/tests/developer_smoke.py
+          if ($LASTEXITCODE) { throw "Developer tools ABI smoke failed" }
+      - name: Actual native windows and process tree measurements
+        shell: powershell
+        run: |
+          Remove-Item Env:FILESTUDIO_BRIDGE_BASELINE -ErrorAction SilentlyContinue
+          & ./winui/scripts/native-smoke.ps1 -Interactive -IncludeWin32 -Extended -ExtendedCase @('Test-Pagination','Test-Organization','Test-Selection','Test-SelectionCommands','Test-LargeDirectory','Test-DirectoryViews','Test-SessionRestore','Test-Queue','Test-QueueRecovery','Test-QueueConflicts','Test-QueueSchedule','Test-ExtendedPlugins','Test-Preview','Test-MediaTools','Test-PdfStructure','Test-Apps','Test-Av','Test-Developer','Test-PickerModes','Test-PickerCaller','Test-SystemPicker','Test-Sync','Test-ViewDetails')
+      - name: Upload actual screenshots and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winui-native-captures
+          path: |
+            winui/test-results/native-*/*.png
+            winui/test-results/native-*/report.json
+            winui/test-results/native-*/startup-*.jsonl
+          if-no-files-found: warn

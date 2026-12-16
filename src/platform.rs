@@ -10,7 +10,7 @@ mod win {
     use super::*;
     use std::{ffi::{c_void,OsStr},os::windows::ffi::{OsStrExt,OsStringExt},ptr};
     #[repr(C)]
-    #[derive(Clone,Copy)]
+    #[derive(Clone,Copy,PartialEq,Eq)]
     struct Guid {a:u32,b:u16,c:u16,d:[u8;8]}
     const fn guid(a:u32,b:u16,c:u16,d:[u8;8])->Guid {Guid{a,b,c,d}}
     const CLSID_FILEOP:Guid=guid(0x3ad05575,0x8857,0x4850,[0x92,0x77,0x11,0xb8,0x5b,0xdb,0x8e,0x09]);
@@ -25,6 +25,7 @@ mod win {
         fn CoTaskMemFree(p:Raw);
         fn OleInitialize(reserved:Raw)->i32;
         fn OleUninitialize();
+        fn DoDragDrop(object:Raw,source:Raw,effects:u32,result:*mut u32)->i32;
     }
     #[repr(C)]
     struct OpenAsInfo{file:*const u16,class:*const u16,flags:u32}
@@ -41,7 +42,6 @@ mod win {
         fn SHParseDisplayName(name:*const u16,ctx:Raw,pidl:*mut Raw,mask:u32,out:*mut u32)->i32;
         fn ILFindLastID(pidl:Raw)->Raw;
         fn SHCreateDataObject(folder:Raw,n:u32,items:*const Raw,inner:Raw,iid:*const Guid,obj:*mut Raw)->i32;
-        fn SHDoDragDrop(hwnd:isize,object:Raw,source:Raw,effects:u32,result:*mut u32)->i32;
         fn SHOpenWithDialog(hwnd:isize,info:*const OpenAsInfo)->i32;
         fn SHGetKnownFolderPath(id:*const Guid,flags:u32,token:Raw,path:*mut *mut u16)->i32;
         fn DragQueryFileW(h:Raw,index:u32,out:*mut u16,n:u32)->u32;
@@ -58,6 +58,8 @@ mod win {
         fn FindFirstStreamW(path:*const u16,level:i32,data:*mut StreamData,flags:u32)->Raw;
         fn FindNextStreamW(handle:Raw,data:*mut StreamData)->i32;
         fn FindClose(handle:Raw)->i32;
+        fn GetVolumeInformationByHandleW(h:Raw,name:*mut u16,name_size:u32,serial:*mut u32,max_component:*mut u32,flags:*mut u32,fs_name:*mut u16,fs_name_size:u32)->i32;
+        fn SetFileAttributesW(path:*const u16,attributes:u32)->i32;
         fn CopyFileExW(src:*const u16,dst:*const u16,progress:Option<extern "system" fn(i64,i64,i64,i64,u32,u32,Raw,Raw,Raw)->u32>,data:Raw,cancel:*mut i32,flags:u32)->i32;
         fn GetLogicalDrives()->u32;
         fn GetDriveTypeW(root:*const u16)->u32;
@@ -266,12 +268,24 @@ mod win {
     }
     struct Find(Raw);
     impl Drop for Find{fn drop(&mut self){unsafe{FindClose(self.0);}}}
+    fn named_streams_supported(path:&Path)->io::Result<bool>{
+        let w=wide(path.as_os_str());
+        let h=unsafe{CreateFileW(w.as_ptr(),0x80,7,ptr::null_mut(),3,0x02000000|0x00200000,ptr::null_mut())};
+        if h as isize == -1{return Err(io::Error::last_os_error());}
+        let mut flags=0u32;
+        let ok=unsafe{GetVolumeInformationByHandleW(h,ptr::null_mut(),0,ptr::null_mut(),ptr::null_mut(),&mut flags,ptr::null_mut(),0)};
+        let result=if ok==0{Err(io::Error::last_os_error())}else{Ok(flags&0x00040000!=0)};
+        unsafe{CloseHandle(h);}result
+    }
     fn streams(path:&Path)->io::Result<Vec<(OsString,u64)>>{
         let w=wide(path.as_os_str());let mut data:StreamData=unsafe{std::mem::zeroed()};
         let h=unsafe{FindFirstStreamW(w.as_ptr(),0,&mut data,0)};
         if h as isize == -1{
             let e=io::Error::last_os_error();
             if e.raw_os_error()==Some(38){return Ok(Vec::new());}
+            // FAT/exFAT and other volumes without named streams are not errors.
+            // Do not suppress enumeration errors on a stream-capable or unknown filesystem.
+            if matches!(e.raw_os_error(),Some(1|50|87))&&named_streams_supported(path).is_ok_and(|supported|!supported){return Ok(Vec::new());}
             return Err(io::Error::other(format!("cannot certify named streams on {}: {e}",path.display())));
         }
         let _find=Find(h);let mut result=Vec::new();
@@ -288,6 +302,10 @@ mod win {
             }
         }
         result.sort();Ok(result)
+    }
+    /// Logical named-stream bytes, not allocated disk space.
+    pub fn named_stream_bytes(path:&Path)->io::Result<u64>{
+        streams(path)?.iter().try_fold(0u64,|n,(_,size)|n.checked_add(*size).ok_or_else(||io::Error::other("stream size overflow")))
     }
     struct CopyContext<'a>{observer:&'a mut dyn super::super::CopyObserver}
     extern "system" fn copy_progress(total:i64,done:i64,_stream:i64,_stream_done:i64,_num:u32,_reason:u32,_src:Raw,_dst:Raw,data:Raw)->u32{
@@ -310,6 +328,41 @@ mod win {
         for (n,len) in a{let mut x=src.as_os_str().to_owned();x.push(&n);let mut y=dst.as_os_str().to_owned();y.push(&n);super::super::verify_bytes(Path::new(&x),Path::new(&y),len,p,q,observer)?;}
         Ok(())
     }
+    /// Copy directory ADS explicitly. CopyFileEx only handles regular files.
+    /// All writes remain within the staged directory; no existing stream is replaced.
+    pub fn copy_directory_streams(src:&Path,dst:&Path,observer:&mut dyn super::super::CopyObserver)->io::Result<()>{
+        use std::io::{Read,Write};
+        let streams=streams(src)?;
+        if streams.is_empty(){return Ok(());}
+        let mut buffer=vec![0u8;128*1024];
+        for (name,len) in streams{
+            super::super::check_cancel(observer)?;
+            let mut from=src.as_os_str().to_owned();from.push(&name);
+            let mut to=dst.as_os_str().to_owned();to.push(&name);
+            let mut input=std::fs::File::open(Path::new(&from))?;
+            let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(Path::new(&to))?;
+            let mut copied=0u64;
+            loop{
+                super::super::check_cancel(observer)?;
+                let count=input.read(&mut buffer)?;
+                if count==0{break;}
+                output.write_all(&buffer[..count])?;copied+=count as u64;
+                if copied>len{return Err(io::Error::other("directory stream changed during copy"));}
+                observer.progress(copied,len);
+            }
+            if copied!=len{return Err(io::Error::other("directory stream length changed during copy"));}
+            output.sync_all()?;
+        }
+        Ok(())
+    }
+    pub fn preserve_directory_attributes(path:&Path,metadata:&std::fs::Metadata)->io::Result<()>{
+        use std::os::windows::fs::MetadataExt;
+        // Ordinary attributes; compression/encryption/sparse and ACL require separate APIs.
+        let attributes=metadata.file_attributes()&(0x1|0x2|0x4|0x20|0x2000);
+        let w=wide(path.as_os_str());
+        if unsafe{SetFileAttributesW(w.as_ptr(),if attributes==0{0x80}else{attributes})}==0{return Err(io::Error::last_os_error());}
+        Ok(())
+    }
     fn handle_information(path:&Path)->io::Result<ByHandle>{
         let w=wide(path.as_os_str());
         let h=unsafe{CreateFileW(w.as_ptr(),0x80,7,ptr::null_mut(),3,0x02000000|0x00200000,ptr::null_mut())};
@@ -323,7 +376,7 @@ mod win {
     pub fn verify_cross_volume_eligible(root:&Path,observer:&mut dyn super::super::CopyObserver)->io::Result<()>{
         let mut pending=vec![root.to_owned()];while let Some(path)=pending.pop(){super::super::check_cancel(observer)?;let info=handle_information(&path)?;
             if info.attrs&(0x400|0x4000|0x1000)!=0{return Err(super::super::unsupported("cross-volume move of reparse, encrypted or offline data is not certified; source retained"));}
-            if info.attrs&0x10!=0{if !streams(&path)?.is_empty(){return Err(super::super::unsupported("directory named streams require preservation; source retained"));}for child in std::fs::read_dir(&path)?{pending.push(child?.path());}}
+            if info.attrs&0x10!=0{streams(&path)?;for child in std::fs::read_dir(&path)?{pending.push(child?.path());}}
             else if info.links>1{return Err(super::super::unsupported("cross-volume hard-link topology is not certified; source retained"));}
         }Ok(())
     }
@@ -333,8 +386,37 @@ mod win {
     struct Ole;
     impl Ole{fn init()->io::Result<Self>{hr(unsafe{OleInitialize(ptr::null_mut())})?;Ok(Self)}}
     impl Drop for Ole{fn drop(&mut self){unsafe{OleUninitialize();}}}
+    // Reference-counted synchronous IDropSource.
+    #[repr(C)]
+    struct CopyDropSource{vt:*const DropSourceVtable,refs:std::sync::atomic::AtomicU32}
+    #[repr(C)]
+    struct DropSourceVtable{
+        query:unsafe extern "system" fn(*mut CopyDropSource,*const Guid,*mut Raw)->i32,
+        add:unsafe extern "system" fn(*mut CopyDropSource)->u32,
+        release:unsafe extern "system" fn(*mut CopyDropSource)->u32,
+        continue_drag:unsafe extern "system" fn(*mut CopyDropSource,i32,u32)->i32,
+        feedback:unsafe extern "system" fn(*mut CopyDropSource,u32)->i32,
+    }
+    unsafe extern "system" fn drop_query(this:*mut CopyDropSource,iid:*const Guid,out:*mut Raw)->i32{
+        if iid.is_null()||out.is_null(){return 0x80004003u32 as i32;}
+        unsafe{*out=ptr::null_mut();}
+        let unknown=guid(0,0,0,[0xc0,0,0,0,0,0,0,0x46]);
+        let source=guid(0x00000121,0,0,[0xc0,0,0,0,0,0,0,0x46]);
+        if unsafe{*iid}!=unknown&&unsafe{*iid}!=source{return 0x80004002u32 as i32;}
+        unsafe{*out=this.cast();drop_add(this);}0
+    }
+    unsafe extern "system" fn drop_add(this:*mut CopyDropSource)->u32{unsafe{(*this).refs.fetch_add(1,std::sync::atomic::Ordering::Relaxed)+1}}
+    unsafe extern "system" fn drop_release(this:*mut CopyDropSource)->u32{
+        let n=unsafe{(*this).refs.fetch_sub(1,std::sync::atomic::Ordering::AcqRel)-1};
+        if n==0{unsafe{drop(Box::from_raw(this));}}n
+    }
+    unsafe extern "system" fn drop_continue(_: *mut CopyDropSource,escape:i32,keys:u32)->i32{
+        if escape!=0||keys&2!=0{0x00040101}else if keys&1==0{0x00040100}else{0}
+    }
+    unsafe extern "system" fn drop_feedback(_: *mut CopyDropSource,_:u32)->i32{0x00040102}
+    static COPY_SOURCE:DropSourceVtable=DropSourceVtable{query:drop_query,add:drop_add,release:drop_release,continue_drag:drop_continue,feedback:drop_feedback};
     /// Native Shell data object. Copy-only drag-out: never delegate source deletion.
-    pub fn drag_copy(hwnd:isize,paths:&[PathBuf])->io::Result<bool>{
+    pub fn drag_copy(_hwnd:isize,paths:&[PathBuf])->io::Result<bool>{
         if paths.is_empty()||paths.len()>100_000{return Err(super::super::invalid("invalid drag selection"));}
         let parent=super::super::parent_of(&paths[0])?.canonicalize()?;
         for p in paths{if super::super::parent_of(p)?.canonicalize()?!=parent{return Err(super::super::invalid("drag requires one real parent"));}}
@@ -345,7 +427,12 @@ mod win {
         let iid=guid(0x0000010e,0,0,[0xc0,0,0,0,0,0,0,0x46]);
         let mut obj=ptr::null_mut();hr(unsafe{SHCreateDataObject(folder.0,relative.len() as u32,relative.as_ptr(),ptr::null_mut(),&iid,&mut obj)})?;
         if obj.is_null(){return Err(io::Error::other("null Shell data object"));}
-        let obj=Obj(obj);let mut effect=0;hr(unsafe{SHDoDragDrop(hwnd,obj.0,ptr::null_mut(),1,&mut effect)})?;Ok(effect==1)
+        let obj=Obj(obj);
+        let source=Box::into_raw(Box::new(CopyDropSource{vt:&COPY_SOURCE,refs:std::sync::atomic::AtomicU32::new(1)}));
+        let mut effect=0;
+        let result=unsafe{DoDragDrop(obj.0,source.cast(),1,&mut effect)};
+        unsafe{drop_release(source);}
+        hr(result)?;Ok(result==0x00040100&&effect==1)
     }
     pub fn open_with(hwnd:isize,path:&Path)->io::Result<()>{
         let _com=Com::init()?;
@@ -380,7 +467,17 @@ mod win {
         }).collect()
     }
     struct Clip;
-    impl Clip{fn open(hwnd:isize)->io::Result<Self>{if unsafe{OpenClipboard(hwnd)}==0{Err(io::Error::last_os_error())}else{Ok(Self)}}}
+    impl Clip{fn open(hwnd:isize)->io::Result<Self>{
+        // Another desktop application may own the clipboard for a few milliseconds.
+        // Never clear or modify it until the OS has actually granted the lock.
+        for attempt in 0..8{
+            if unsafe{OpenClipboard(hwnd)}!=0{return Ok(Self);}
+            let error=io::Error::last_os_error();
+            if error.raw_os_error()!=Some(5)||attempt==7{return Err(error);}
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        unreachable!()
+    }}
     impl Drop for Clip{fn drop(&mut self){unsafe{CloseClipboard();}}}
     struct Mem(Raw);
     impl Drop for Mem{fn drop(&mut self){if !self.0.is_null(){unsafe{GlobalFree(self.0);}}}}

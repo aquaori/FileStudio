@@ -1,0 +1,1 @@
+{"main-window":{"identifier":"main-window","description":"File Studio main window; filesystem operations use the typed application commands.","local":true,"windows":["main"],"permissions":["core:default"]}}

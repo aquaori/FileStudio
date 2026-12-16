@@ -1,0 +1,57 @@
+name: Fluent desktop candidate
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-ui:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${#GITHUB_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git -c protocol.version=2 fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: rustup update stable --no-self-update
+      - name: Locked UI dependencies
+        working-directory: ui
+        run: npm ci
+      - name: TypeScript and production assets
+        working-directory: ui
+        run: npm run build
+      - name: Build locked Rust desktop host
+        working-directory: ui/src-tauri
+        run: cargo +stable build --locked --release
+      - name: Real WebView2 desktop interaction smoke
+        working-directory: ui
+        run: node scripts/native-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fluent-ui-screenshots-and-resource-samples
+          path: |
+            ui/test-results/native/**/*.png
+            ui/test-results/native/**/report.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: file-studio-fluent-windows
+          path: ui/src-tauri/target/release/file-studio-ui.exe
+          if-no-files-found: error

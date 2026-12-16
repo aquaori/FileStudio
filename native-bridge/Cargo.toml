@@ -1,0 +1,15 @@
+[package]
+name = "file-studio-native-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+name = "file_studio_native"
+crate-type = ["cdylib", "rlib"]
+[dependencies]
+file-studio = { path = ".." }
+serde_json = "1"
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_RestartManager", "Win32_System_Registry"] }
