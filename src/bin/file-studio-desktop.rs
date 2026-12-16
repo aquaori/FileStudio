@@ -588,7 +588,7 @@ mod win{
                 CMD_CLOSE=>self.close_palette(),
                 CHINESE=>{self.prefs.chinese=!self.prefs.chinese;self.save_preferences()?;self.apply_language();self.rebuild_locations();self.layout();}
                 CHECKBOX_SELECT=>{self.checkbox_select=!self.checkbox_select;send(self.c.list,LVM+54,4,if self.checkbox_select{4}else{0});}
-                SELECT_TYPE=>{let p=self.one()?;let kind=core::properties(&p)?.kind;let paths=visible_entries(self.c.list).into_iter().filter(|e|e.kind==kind).map(|e|e.path).collect();self.tabs.current_mut().selection.set(paths);self.render();}
+                SELECT_TYPE=>{let p=self.one()?;let kind=core::properties(&p)?.kind;let paths=visible_entries(self.c.list).into_iter().filter(|e|e.kind==kind).map(|e|e.path).collect::<Vec<_>>();self.tabs.current_mut().selection.set(paths);self.render();}
                 OPEN_NEW_TAB=>{let p=self.one()?;if !p.is_dir(){return Err(io::Error::other("Select a folder"));}self.capture();self.tabs.add(&p)?;self.loaded=false;self.browse(Nav::Refresh);}
                 OPEN_OTHER=>{let p=self.one()?;if !p.is_dir(){return Err(io::Error::other("Select a folder"));}if self.other.is_none(){self.split()?;}self.activate_other();self.browse(Nav::To(p));}
                 RECYCLE_BIN=>self.show_recycle(),
