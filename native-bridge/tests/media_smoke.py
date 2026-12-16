@@ -65,7 +65,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 with tempfile.TemporaryDirectory(prefix="filestudio-media-abi-") as tmp:
-    root = pathlib.Path(tmp)
+    root = pathlib.Path(tmp).resolve(strict=True)
     src = root / "图像.png"
     png(src, 30, 20)
     doc = root / "文档.pdf"

@@ -37,7 +37,7 @@ def until(fn,timeout=30):
     raise AssertionError("Timed out waiting for actual index update")
 
 with tempfile.TemporaryDirectory(prefix="file-studio-maintenance-") as tmp:
-    base=pathlib.Path(tmp);profile=base/"profile";root=base/"root";root.mkdir()
+    base=pathlib.Path(tmp).resolve(strict=True);profile=base/"profile";root=base/"root";root.mkdir()
     child=root/"child";child.mkdir();excluded=root/"excluded";excluded.mkdir()
     (child/"original-needle.txt").write_text("content not indexed")
     (excluded/"secret-needle.txt").write_text("excluded")

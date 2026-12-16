@@ -69,7 +69,7 @@ def check_wave(path):
         assert max(map(abs,struct.unpack("<"+"h"*(len(frames)//2),frames)))>1000
 
 with tempfile.TemporaryDirectory(prefix="filestudio-av-abi-") as tmp:
-    root=pathlib.Path(tmp)
+    root=pathlib.Path(tmp).resolve(strict=True)
     sound=root/"声音 & test.wav";wav(sound)
     clip=root/"视频 & test.mp4";video(clip,sound)
     original_sound,original_clip=digest(sound),digest(clip)

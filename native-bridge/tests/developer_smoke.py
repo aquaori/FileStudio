@@ -56,7 +56,7 @@ def script(path, marker):
     path.write_text("#!/bin/sh\nprintf invoked > '" + marker.as_posix().replace("'", "'\\''") + "'\nexit 0\n", encoding="utf-8", newline="\n")
 
 with tempfile.TemporaryDirectory(prefix="filestudio-developer-") as tmp:
-    base = pathlib.Path(tmp)
+    base = pathlib.Path(tmp).resolve(strict=True)
     repo = base / "仓库 & space"
     repo.mkdir()
     git(repo, "init", "-b", "main")

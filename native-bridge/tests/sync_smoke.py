@@ -23,7 +23,7 @@ def call(h,op,ok=True,**args):
     return r.get("data") if ok else r["error"]
 
 with tempfile.TemporaryDirectory(prefix="filestudio-sync-") as tmp:
-    root=pathlib.Path(tmp);left=root/"left";right=root/"right"
+    root=pathlib.Path(tmp).resolve(strict=True);left=root/"left";right=root/"right"
     left.mkdir();right.mkdir()
     (left/"nested").mkdir();(left/"nested"/"missing.txt").write_text("nested bytes")
     (left/"empty").mkdir()

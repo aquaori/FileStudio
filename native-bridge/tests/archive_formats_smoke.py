@@ -119,7 +119,7 @@ def bad_archives(root):
     return cases
 
 with tempfile.TemporaryDirectory(prefix="filestudio-archive-formats-") as tmp:
-    root = pathlib.Path(tmp)
+    root = pathlib.Path(tmp).resolve(strict=True)
     source = root / "目录"
     (source / "子目录").mkdir(parents=True)
     (source / "empty").mkdir()

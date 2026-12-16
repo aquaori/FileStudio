@@ -33,7 +33,7 @@ def verify(path,texts,rotations):
             assert page.rotation==rotation and len(page.get_drawings())==1 and not page.get_images()
 def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 with tempfile.TemporaryDirectory(prefix="fs-pdf-abi-") as tmp:
-    root=pathlib.Path(tmp);a=root/"一号.pdf";b=root/"二号.pdf"
+    root=pathlib.Path(tmp).resolve(strict=True);a=root/"一号.pdf";b=root/"二号.pdf"
     fixture(a,["alpha","bravo","charlie"]);fixture(b,["delta","echo"])
     original=(digest(a),digest(b))
     profile=str(root/"profile").encode("utf8");h=lib.fs_open(profile,len(profile));assert h

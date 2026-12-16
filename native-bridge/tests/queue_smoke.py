@@ -79,7 +79,7 @@ if len(sys.argv)>1 and sys.argv[1]=="--failed-fixture":
     sys.exit(0)
 
 with tempfile.TemporaryDirectory(prefix="filestudio-queue-") as tmp:
-    root=pathlib.Path(tmp);src=root/"source";src.mkdir();dest=root/"dest";dest.mkdir()
+    root=pathlib.Path(tmp).resolve(strict=True);src=root/"source";src.mkdir();dest=root/"dest";dest.mkdir()
     a=src/"a.txt";a.write_text("original")
     b=src/"b.txt";b.write_text("second")
     (dest/"a.txt").write_text("existing")
@@ -210,7 +210,7 @@ with tempfile.TemporaryDirectory(prefix="filestudio-queue-") as tmp:
     finally:dll.fs_close(h)
 
 with tempfile.TemporaryDirectory(prefix="filestudio-queue-running-") as tmp:
-    root=pathlib.Path(tmp);bulk=fixture(root/"bulk",180);target=root/"target";target.mkdir()
+    root=pathlib.Path(tmp).resolve(strict=True);bulk=fixture(root/"bulk",180);target=root/"target";target.mkdir()
     child=subprocess.run([sys.executable,__file__,"--crash-running",str(root)])
     assert child.returncode==92,child.returncode
     h=open_host(root/"profile")

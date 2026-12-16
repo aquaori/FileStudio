@@ -37,7 +37,7 @@ def call(handle, op, success=True, **kwargs):
     return result.get("data") if success else result["error"]
 
 with tempfile.TemporaryDirectory(prefix="filestudio-native-abi-") as tmp:
-    base = pathlib.Path(tmp)
+    base = pathlib.Path(tmp).resolve(strict=True)
     source = base / "源目录"
     dest = base / "目标"
     profile = base / "profile"
