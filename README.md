@@ -1,6 +1,6 @@
-# File Studio
+# File Studio Core Alpha
 
-Rust filesystem engine and Windows native validation desktop (Alpha). The Win32 shell is a functional verification host, not the final GPUI / Explorer / Finder / Studio visual design. No business plugins or plugin runtime are initialized or linked.
+Dependency-free Rust filesystem engine with a native Win32 verification desktop. No plugin runtime or business plugins. The current desktop is a functional test host, not the final PRD visual design.
 
 ## Build
 ```
@@ -8,8 +8,11 @@ cargo test --locked --offline --all-targets
 cargo build --release --locked --offline
 ```
 
-On Windows, run `target/release/file-studio-desktop.exe` for the native desktop; `file-studio.exe --help` for the CLI. Use test files only. Name field supplies new file/folder, rename and group names. Native list view is virtualized, with independent directory and mutation workers; tabs, back/forward/up, sorting, filtering, selection, clipboard, file drop-in, basic task progress and history are provided. No outgoing OLE drag/drop or full shell clipboard protocol yet.
+On Windows, launch `file-studio-desktop.exe`; `file-studio.exe --help` provides the CLI. Test with disposable files. Use the location field to navigate; the Name field supplies create/rename/group names. The desktop provides virtualized list browsing, selection, tabs, independent split panes, clipboard, copy/move/recycle, basic task status, history and undo/redo. Session persistence is opt-in and local. The native shell is currently English.
 
-Safety: no implicit overwrite; staged native file copy; Windows IFileOperation explicitly requests recycling on local fixed disks. No automatic permanent-delete fallback. Cross-volume moves publish and compare the regular data tree before attempting recoverable source recycling. A failure may retain both copies. Non-default streams, ACL, directory metadata, hard-link topology and concurrent external changes are not fully certified. The source is never intentionally permanently deleted by the cross-volume fallback. Permanent deletion requires explicit confirmation; recursive deletion additionally requires explicit consent. Undo only applies to identity-checked same-volume moves and unchanged empty creations (recycling); not to arbitrary copies, cross-volume moves, or deleted items.
+## Verified baseline
+Commit 7409f6e7d3137548a506b299f2e529b0b302d7d4ac38f75c5e5b1a78f9e40286, [CI run 49679734865](https://github.com/aquaori/FileStudio/actions/runs/49679734865): Windows and Linux 16 tests each, release builds, Windows CLI and native-window smoke, actual CF_HDROP paste, tab/history and cross-pane copy, recycle-bin item count increase and directory move from C: to D:. Cancellation of an in-flight copy leaves no published partial destination.
 
-CI runs Windows/Linux library tests, Windows CLI smoke and hidden native-window smoke. Real interactive Windows 11, recycle bin behavior and actual distinct-volume moves must still be validated before production. UI currently English, no full PRD design/setting persistence, split/Miller views, outgoing OLE drag/drop or system association changes. The acceptance ledger records missing work.
+Safety: no implicit overwrite; staged copy; Windows recycle adapter explicitly requests recycling on eligible local fixed disks; no automatic permanent deletion fallback. Cross-volume move verifies file data and named streams before attempting recoverable source recycling. Failure or cancellation can retain both copies. Undo/redo is conditional on identity and content guards; arbitrary recycle restoration is not implemented. Full ACL, hard-link, EFS, directory ADS, cloud/network compatibility and adversarial concurrent mutation are not certified.
+
+See [acceptance ledger](docs/core-acceptance.md). This engineering alpha is not a complete S1/S2 release or production data-safety certification.
