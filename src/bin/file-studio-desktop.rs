@@ -865,7 +865,7 @@ mod win{
                         }
                     }else if let Err(e)=self.detach_tab(index){self.error(e);}
                     return true;
-                }}
+                }
             }
             if m.message==0x215{self.tab_drag=None;}
             false
