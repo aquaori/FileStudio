@@ -65,7 +65,7 @@ mod win{
     fn child(parent:H,id:u16,class:&str,title:&str,style:u32,ex:u32)->io::Result<H>{
         let h=unsafe{CreateWindowExW(ex,ws(class).as_ptr(),ws(title).as_ptr(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|style,0,0,1,1,parent,id as H,GetModuleHandleW(ptr::null()),ptr::null_mut())};
         if h==0{return Err(io::Error::other(format!("Create child {class}/{title}: {}",io::Error::last_os_error())));}
-        let font=super::win_visual::font();send(h,0x30,if font==0{unsafe{GetStockObject(17)} as W}else{font as W},1);Ok(h)
+        let font=super::win_visual::font();send(h,0x30,if font==0{(unsafe{GetStockObject(17)}) as W}else{font as W},1);Ok(h)
     }
     fn place(h:H,x:i32,y:i32,w:i32,ht:i32){unsafe{MoveWindow(h,x,y,w.max(1),ht.max(1),1);}}
     #[derive(Clone)]struct Display{entries:Rc<Vec<Entry>>,indices:Vec<usize>}
@@ -153,9 +153,9 @@ mod win{
             let name=child(hwnd,NAME,"EDIT","",0x80,0x200)?;
             let locations=child(hwnd,LOC,"LISTBOX","",1|0x00200000|0x100|0x10|0x40,0)?;
             send(locations,0x1a0,0,34);
-            let list=child(hwnd,LIST,"SysListView32","",1|8|0x1000|0x00200000,0)?;
+            let list=child(hwnd,LIST,"SysListView32","",1|8|0x40|0x1000|0x00200000,0)?;
             let status=child(hwnd,0,"STATIC","Starting...",0,0)?;
-            let spare_list=child(hwnd,LIST2,"SysListView32","",1|8|0x1000|0x00200000,0)?;
+            let spare_list=child(hwnd,LIST2,"SysListView32","",1|8|0x40|0x1000|0x00200000,0)?;
             let label_a=child(hwnd,0,"STATIC","",0,0)?;
             let label_b=child(hwnd,0,"STATIC","",0,0)?;
             unsafe{ShowWindow(spare_list,0);ShowWindow(label_a,0);ShowWindow(label_b,0);}
@@ -420,7 +420,7 @@ mod win{
                 LOC=>{let i=send(self.c.locations,0x188,0,0);if i>=0{if let Some(p)=self.locations.get(i as usize){if p.as_os_str().is_empty(){self.show_home();}else{self.browse(Nav::To(p.clone()));}}}}
                 OPEN=>{let p=self.one()?;let e=core::properties(&p)?;if e.kind==Kind::Directory{self.browse(Nav::To(p));}else if self.picker.is_some(){
                     if self.picker.as_ref().is_some_and(|p|p.mode==PickerMode::Save){set(self.c.name,p.file_name().unwrap_or(OsStr::new("")));}else{self.pick()?;}
-                }else{core::open(&p)?;self.prefs.visit(&p);self.save_preferences()?;}}
+                }else{core::open(&p)?;if self.prefs.remember_recent{self.prefs.visit(&p);self.save_preferences()?;}}}
                 NEWFILE|NEWDIR=>{self.ready()?;let name=text(self.c.name);core::validate_name(&name)?;let p=self.tabs.current().nav.current().join(name);self.start(vec![Plan::create(p,id==NEWDIR)])?;}
                 RENAME=>{self.ready()?;let p=self.one()?;let name=text(self.c.name);core::validate_name(&name)?;let dst=p.with_file_name(name);self.start(vec![Plan::existing(Action::Move,p,Some(dst))?])?;}
                 GROUP=>{
@@ -503,7 +503,7 @@ mod win{
         fn poll(&mut self){
             while let Ok(r)=self.browser.rx.try_recv(){if r.seq!=self.seq||r.tab!=self.tabs.active{continue;}self.loading=false;match r.result{
                 Ok((tab,entries,errors))=>{self.tabs.tabs[r.tab]=tab;self.entries=Rc::new(entries);self.loaded=true;
-                    if self.picker.is_none(){self.prefs.visit(self.tabs.current().nav.current());let _=self.save_preferences();}
+                    if self.picker.is_none()&&self.prefs.remember_recent{self.prefs.visit(self.tabs.current().nav.current());let _=self.save_preferences();}
                     set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());set(self.c.filter,OsStr::new(&self.tabs.current().state.filter));self.filter_pending=false;self.tab_labels();self.render();if errors>0{self.status(&format!("{errors} entries could not be read"));}if let Some(s)=self.completion_feedback.take(){self.status(&s);}}
                 Err(e)=>{set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());self.error(e);}
             }}
