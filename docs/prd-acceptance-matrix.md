@@ -57,9 +57,9 @@
 | HIST-02 | 部分 | 守护撤销/重做，回收恢复 | 跨会话及完整错误矩阵 |
 | HIST-03 | 部分 | 暂存、回收站、异常记录 | 隔离区/备份生命周期和配额 |
 | SAFE-01 | 部分 | 身份复验、默认不覆盖、明确确认 | 所有插件、TOCTOU、文件系统矩阵 |
-| ARC-01 | 部分 | ZIP/TAR/TAR.GZ worker 与 ABI 实测；普通 TAR 子集；WinUI 入口已接入 | 新格式 UI 验收、7z/RAR/PAX、虚拟位置 |
-| ARC-02 | 部分 | ZIP/TAR/TAR.GZ 智能解压 ABI 实测 | 新格式 UI 验收、更多格式 |
-| ARC-03 | 部分 | ZIP/TAR/TAR.GZ 创建 ABI 实测，锁定依赖及许可 | 新格式 UI 验收、参数、加密、分卷 |
+| ARC-01 | 部分 | ZIP/TAR/TAR.GZ worker 与 ABI 实测；普通 TAR 子集；WinUI native-10aaa6b7 | 7z/RAR/PAX、虚拟位置 |
+| ARC-02 | 部分 | ZIP/TAR/TAR.GZ 智能解压 ABI 与 WinUI native-10aaa6b7 | 更多格式 |
+| ARC-03 | 部分 | ZIP/TAR/TAR.GZ 创建 ABI 与 WinUI native-10aaa6b7，锁定依赖及许可 | 参数、加密、分卷 |
 | ARC-04 | 未完成 | 未完成成员编辑 | 安全增删及提取 |
 | ARC-05 | 部分 | 三格式独立 worker、限额、安全路径、27 个异常样本实际拒绝 | 其余格式、资源峰值、完整安全矩阵 |
 | ST-01 | 部分 | 逻辑大小与扫描遗漏 | 实际分配空间、设备总览 |
