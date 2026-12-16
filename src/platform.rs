@@ -310,14 +310,22 @@ mod win {
         for (n,len) in a{let mut x=src.as_os_str().to_owned();x.push(&n);let mut y=dst.as_os_str().to_owned();y.push(&n);super::super::verify_bytes(Path::new(&x),Path::new(&y),len,p,q,observer)?;}
         Ok(())
     }
-    pub fn identity(path:&Path)->io::Result<(u64,u64)>{
+    fn handle_information(path:&Path)->io::Result<ByHandle>{
         let w=wide(path.as_os_str());
         let h=unsafe{CreateFileW(w.as_ptr(),0x80,7,ptr::null_mut(),3,0x02000000|0x00200000,ptr::null_mut())};
         if h as isize == -1{return Err(io::Error::last_os_error());}
         let mut info:ByHandle=unsafe{std::mem::zeroed()};
         let success=unsafe{GetFileInformationByHandle(h,&mut info)};
-        let result=if success==0{Err(io::Error::last_os_error())}else if info.attrs&0x400!=0{Err(super::super::unsupported("reparse point identity not eligible for undo"))}else{Ok((info.volume as u64,((info.index_hi as u64)<<32)|info.index_lo as u64))};
+        let result=if success==0{Err(io::Error::last_os_error())}else{Ok(info)};
         unsafe{CloseHandle(h);}result
+    }
+    pub fn identity(path:&Path)->io::Result<(u64,u64)>{let info=handle_information(path)?;if info.attrs&0x400!=0{return Err(super::super::unsupported("reparse point identity not eligible for undo"));}Ok((info.volume as u64,((info.index_hi as u64)<<32)|info.index_lo as u64))}
+    pub fn verify_cross_volume_eligible(root:&Path,observer:&mut dyn super::super::CopyObserver)->io::Result<()>{
+        let mut pending=vec![root.to_owned()];while let Some(path)=pending.pop(){super::super::check_cancel(observer)?;let info=handle_information(&path)?;
+            if info.attrs&(0x400|0x4000|0x1000)!=0{return Err(super::super::unsupported("cross-volume move of reparse, encrypted or offline data is not certified; source retained"));}
+            if info.attrs&0x10!=0{if !streams(&path)?.is_empty(){return Err(super::super::unsupported("directory named streams require preservation; source retained"));}for child in std::fs::read_dir(&path)?{pending.push(child?.path());}}
+            else if info.links>1{return Err(super::super::unsupported("cross-volume hard-link topology is not certified; source retained"));}
+        }Ok(())
     }
     struct Pidl(Raw);
     impl Drop for Pidl{fn drop(&mut self){if !self.0.is_null(){unsafe{CoTaskMemFree(self.0);}}}}

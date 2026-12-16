@@ -34,13 +34,11 @@ fn kind(m: &fs::Metadata) -> Kind {
     if is_link(m) { Kind::Link } else if m.is_dir() { Kind::Directory }
     else if m.is_file() { Kind::File } else { Kind::Other }
 }
-pub fn properties(path: &Path) -> io::Result<Entry> {
-    let m = fs::symlink_metadata(path)?;
-    let k = kind(&m);
-    Ok(Entry { path: path.to_owned(), name: path.file_name().unwrap_or(path.as_os_str()).to_owned(),
-        kind: k, size: (k == Kind::File).then_some(m.len()), modified: m.modified().ok(),
-        readonly: m.permissions().readonly(), hidden: hidden(path,&m) })
+fn entry_from_metadata(path:PathBuf,m:fs::Metadata)->Entry{
+    let k=kind(&m);let name=path.file_name().unwrap_or(path.as_os_str()).to_owned();let hidden=hidden(&path,&m);
+    Entry{path,name,kind:k,size:(k==Kind::File).then_some(m.len()),modified:m.modified().ok(),readonly:m.permissions().readonly(),hidden}
 }
+pub fn properties(path:&Path)->io::Result<Entry>{Ok(entry_from_metadata(path.to_owned(),fs::symlink_metadata(path)?))}
 
 fn hidden(path:&Path,m:&fs::Metadata)->bool {
     #[cfg(windows)] { use std::os::windows::fs::MetadataExt; let _=path; m.file_attributes() & 2 != 0 }
@@ -55,7 +53,7 @@ impl DirectoryStream {
     pub fn open(path: &Path) -> io::Result<Self> { Ok(Self(fs::read_dir(path)?)) }
     pub fn batch(&mut self, limit: usize) -> io::Result<Vec<io::Result<Entry>>> {
         if !(1..=4096).contains(&limit) { return Err(invalid("batch limit must be 1..=4096")); }
-        Ok(self.0.by_ref().take(limit).map(|x| x.and_then(|e| properties(&e.path()))).collect())
+        Ok(self.0.by_ref().take(limit).map(|x|x.and_then(|e|{let meta=e.metadata()?;Ok(entry_from_metadata(e.path(),meta))})).collect())
     }
 }
 pub fn list(path: &Path, sort: Sort, descending: bool, filter: Option<&str>) -> io::Result<Vec<Entry>> {
@@ -227,6 +225,7 @@ pub fn move_path_observed(src:&Path,dst:&Path,observer:&mut dyn CopyObserver)->i
             // silently destroy the source after an incomplete or unsupported move.
             #[cfg(windows)] {
                 platform::can_recycle(&src)?;
+                platform::verify_cross_volume_eligible(&src,observer)?;
                 let identity=platform::identity(&src)?;
                 copy_path_observed(&src,&dst,observer)?;
                 verify_tree_observed(&src,&dst,observer).map_err(|e| io::Error::other(format!("destination retained; source retained: verification failed: {e}")))?;

@@ -246,3 +246,10 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     let b=Tabs::from_tab(a.current().clone());let bytes=b.encode().unwrap();let mut b=Tabs::decode(&bytes).unwrap();assert_eq!(b.current().group.as_deref(),Some(std::ffi::OsStr::new("工作")));assert_eq!(b.current().state.filter,"notes");
     let removed=a.transfer_out(1).unwrap();assert!(a.current().pinned);assert!(a.transfer_out(0).is_err());b.insert_tab(removed).unwrap();b.current_mut().pinned=true;b.close_others();assert_eq!(b.tabs.len(),1);
 }
+
+#[cfg(windows)]
+#[test] fn hardlink_cross_volume_preflight_keeps_source(){
+    let t=Temp::new();let p=t.p("original");fs::write(&p,b"shared").unwrap();fs::hard_link(&p,t.p("alias")).unwrap();
+    assert!(file_studio::platform::verify_cross_volume_eligible(&p,&mut NoopObserver).is_err());
+    assert_eq!(fs::read(&p).unwrap(),b"shared");
+}

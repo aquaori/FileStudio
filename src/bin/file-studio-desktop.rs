@@ -147,7 +147,7 @@ mod win{
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,split_ratio:u8,split_max:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,picker_saved_name:Option<OsString>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,journal:Option<core::tasks::journal::Journal>,recycle_mode:bool,recycle_items:Vec<core::platform::RecycleItem>,recycle_rx:Option<Receiver<io::Result<Vec<core::platform::RecycleItem>>>>,restore_rx:Option<Receiver<io::Result<PathBuf>>>,address_edit:bool,palette_open:bool,palette_only:bool,palette_pending:bool,palette_query:H,palette_list:H,palette_choices:Vec<PaletteChoice>,checkbox_select:bool,tab_drag:Option<(usize,Point,bool)>,tab_transfer:Option<(usize,PathBuf,PathBuf,Instant)>,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,split_ratio:u8,split_max:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,picker_saved_name:Option<OsString>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,journal:Option<core::tasks::journal::Journal>,recycle_mode:bool,recycle_items:Vec<core::platform::RecycleItem>,recycle_rx:Option<Receiver<io::Result<Vec<core::platform::RecycleItem>>>>,restore_rx:Option<Receiver<io::Result<PathBuf>>>,address_edit:bool,palette_open:bool,palette_only:bool,palette_pending:bool,palette_query:H,palette_list:H,palette_choices:Vec<PaletteChoice>,checkbox_select:bool,tab_drag:Option<(usize,Point,bool)>,tab_transfer:Option<(usize,PathBuf,PathBuf,Instant,Vec<u8>)>,
     }
     #[derive(Clone)]enum PaletteChoice{Command(u16),Path(PathBuf)}
     const COMMANDS:&[core::navigation::CommandItem]=&[
@@ -680,6 +680,7 @@ mod win{
                 DELETE|PERMANENT=>{
                     self.ready()?;let paths=self.current_paths();if paths.is_empty(){return Err(io::Error::other("Select items first"));}
                     let permanent=id==PERMANENT;
+                    if !permanent&&paths.len()>1&&msg(self.hwnd,"Confirm recycle",&format!("Move {} selected items to the Windows Recycle Bin?",paths.len()),0x24)!=6{return Ok(());}
                     if permanent&&msg(self.hwnd,"Permanent deletion",&format!("Permanently delete {} item(s) from {}?\nThis cannot be undone.",paths.len(),self.tabs.current().nav.current().display()),0x34)!=6{return Ok(());}
                     let plans=self.batch(if permanent{Action::PermanentDelete}else{Action::Recycle},paths,None,permanent)?;self.start(plans)?;
                 }
@@ -746,7 +747,7 @@ mod win{
                 DUP_TAB=>{self.capture();self.tabs.duplicate();self.loaded=false;self.browse(Nav::Refresh);}
                 GROUP_TAB=>{let name=text(self.c.name);self.tabs.current_mut().group=if name.is_empty(){None}else{Some(name)};self.tab_labels();}
                 MOVE_TAB_WINDOW=>self.detach_tab(self.tabs.active)?,
-                MOVE_PANE_TAB=>{if let Some(o)=self.other.take(){self.spare_list=o.list;clear_list(o.list);unsafe{ShowWindow(o.list,0);}for t in o.tabs.tabs{if self.tabs.tabs.len()<64{self.tabs.tabs.push(t);}}self.active_first=true;self.split_max=false;self.tab_labels();self.layout();}}
+                MOVE_PANE_TAB=>{if self.other.as_ref().is_some_and(|o|o.tabs.tabs.len()+self.tabs.tabs.len()>64){return Err(io::Error::other("Too many tabs to merge; panes retained"));}if let Some(o)=self.other.take(){self.spare_list=o.list;clear_list(o.list);unsafe{ShowWindow(o.list,0);}for t in o.tabs.tabs{if self.tabs.tabs.len()<64{self.tabs.tabs.push(t);}}self.active_first=true;self.split_max=false;self.tab_labels();self.layout();}}
                 PIN_TAB=>{let t=self.tabs.current_mut();t.pinned=!t.pinned;self.tab_labels();}
                 RENAME_TAB=>{let name=text(self.c.name);self.tabs.current_mut().title=if name.is_empty(){None}else{Some(name)};self.tab_labels();}
                 TAB_LEFT|TAB_RIGHT=>{let i=self.tabs.active;let j=if id==TAB_LEFT{i.saturating_sub(1)}else{(i+1).min(self.tabs.tabs.len()-1)};self.tabs.reorder(i,j)?;self.tab_labels();}
@@ -759,10 +760,10 @@ mod win{
         }
         fn sort_by(&mut self,sort:Sort){self.capture();let t=self.tabs.current_mut();t.state.descending=std::mem::discriminant(&t.state.sort)==std::mem::discriminant(&sort)&&!t.state.descending;t.state.sort=sort;core::sort_entries(Rc::make_mut(&mut self.entries).as_mut_slice(),sort,t.state.descending);self.render();}
         fn poll(&mut self){
-            if let Some((index,ack,marker,deadline))=self.tab_transfer.take(){
-                if ack.is_file(){let _=std::fs::remove_file(&ack);let _=std::fs::remove_file(&marker);self.finish_transfer(index);}
+            if let Some((index,ack,marker,deadline,fingerprint))=self.tab_transfer.take(){
+                if ack.is_file(){let _=std::fs::remove_file(&ack);let _=std::fs::remove_file(&marker);self.capture();if self.tabs.tabs.get(index).is_some_and(|t|Tabs::from_tab(t.clone()).encode().is_ok_and(|b|b==fingerprint)){self.finish_transfer(index);}else{self.status("Tab changed while transfer was pending; both copies retained");}}
                 else if Instant::now()>=deadline{let _=std::fs::remove_file(&marker);self.status("Window did not acknowledge tab; source retained");}
-                else{self.tab_transfer=Some((index,ack,marker,deadline));}
+                else{self.tab_transfer=Some((index,ack,marker,deadline,fingerprint));}
             }
             if self.palette_pending&&self.palette_open{self.palette_pending=false;self.refresh_palette();}
             if let Some(result)=self.recycle_rx.as_ref().and_then(|r|r.try_recv().ok()){self.recycle_rx=None;if self.recycle_mode{match result{Ok(items)=>{self.recycle_items=items;self.render_recycle();},Err(e)=>self.error(e)}}}
@@ -827,7 +828,7 @@ mod win{
             let ack=root.join(format!("{nonce}.ack"));let marker=root.join(format!("{nonce}.pending"));
             std::fs::OpenOptions::new().write(true).create_new(true).open(&marker)?;
             if let Err(e)=std::process::Command::new(std::env::current_exe()?).arg("--tab-import").arg(hex).arg(&ack).spawn(){let _=std::fs::remove_file(&marker);return Err(e);}
-            self.tab_transfer=Some((index,ack,marker,Instant::now()+Duration::from_secs(10)));self.status("Waiting for new window to acknowledge tab…");Ok(())
+            self.tab_transfer=Some((index,ack,marker,Instant::now()+Duration::from_secs(10),bytes));self.status("Waiting for new window to acknowledge tab…");Ok(())
         }
         fn mouse(&mut self,m:&Msg)->bool{
             if self.picker.is_some()||self.tab_transfer.is_some(){return false;}
@@ -880,7 +881,7 @@ mod win{
             else if ctrl()&&key==b'L' as u32{Some(EDIT_PATH)}
             else if ctrl()&&key==b'K' as u32{Some(CMD_PALETTE)}else if ctrl()&&shift()&&key==b'P' as u32{Some(CMD_ONLY)}
             else if ctrl()&&key==b'F' as u32{unsafe{SetFocus(self.c.filter);};return true;}
-            else if ctrl()&&key==9{let i=(self.tabs.active+1)%self.tabs.tabs.len();if let Err(e)=self.switch(i){self.error(e);}return true;}else if ctrl()&&shift()&&key==b'T' as u32{Some(RESTORETAB)}else if ctrl()&&key==b'T' as u32{Some(NEWTAB)}
+            else if ctrl()&&key==9{if self.tab_transfer.is_some(){return true;}let i=(self.tabs.active+1)%self.tabs.tabs.len();if let Err(e)=self.switch(i){self.error(e);}return true;}else if ctrl()&&shift()&&key==b'T' as u32{Some(RESTORETAB)}else if ctrl()&&key==b'T' as u32{Some(NEWTAB)}
             else if ctrl()&&key==b'W' as u32{Some(CLOSETAB)}
             else if alt()&&key==0x25{Some(BACK)}else if alt()&&key==0x27{Some(FORWARD)}else if alt()&&key==0x26{Some(UP)}
             else if list&&ctrl()&&key==b'A' as u32{set_selected(self.c.list,-1,LV_SELECTED);return true;}

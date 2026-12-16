@@ -150,6 +150,23 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $root,$dst -Recurse -Force -ErrorAction SilentlyContinue
           }
+      - name: Measure real 100k-item directory enumeration
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP "filestudio-bench-$env:GITHUB_RUN_ID"
+          try {
+            & target/release/file-studio-bench.exe $fixture 100000 | Tee-Object -FilePath benchmark-windows.txt
+            if ($LASTEXITCODE -ne 0) {throw "Directory benchmark failed"}
+            Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Out-File -Append benchmark-windows.txt
+            Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,TotalVisibleMemorySize | Out-File -Append benchmark-windows.txt
+          } finally {Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue}
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-core-benchmark
+          path: benchmark-windows.txt
+          if-no-files-found: error
       - name: Capture actual Windows UI
         if: runner.os == 'Windows'
         shell: pwsh
