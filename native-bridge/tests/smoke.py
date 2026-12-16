@@ -225,7 +225,9 @@ with tempfile.TemporaryDirectory(prefix="filestudio-native-abi-") as tmp:
         out = base / "save-result.json"
         call(h, "picker_begin", args=["save",str(dest),str(out),"--name","draft","--ext","txt"])
         assert not call(h, "picker_choose", directory=str(dest), paths=[], name="draft")["needsConfirmation"]
-        assert json.loads(out.read_text(encoding="utf-8"))["paths"] == [str(dest / "draft.txt")]
+        # Picker returns the canonical parent spelling. Keep the exact leaf,
+        # cardinality and destination assertions, including on 8.3 TEMP paths.
+        assert json.loads(out.read_text(encoding="utf-8"))["paths"] == [str(dest.resolve(strict=True) / "draft.txt")]
         assert not (dest / "draft.txt").exists()
         assert call(h,"jobs")["progress"] is None
         cancel = base / "cancel.json"

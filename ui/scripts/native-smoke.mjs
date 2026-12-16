@@ -1,5 +1,5 @@
 import { chromium } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, writeFile, stat, mkdtemp } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -22,7 +22,13 @@ await writeFile(join(fixture, '01 设计资料', '参考.txt'), 'reference');
 const port = attach ? Number(process.argv[4]) : await new Promise((resolvePort, reject) => { const server = createServer(); server.on('error', reject); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolvePort(port)); }); });
 const exe = resolve('src-tauri/target/release/file-studio-ui.exe');
 const start = performance.now();
-const pid = attach ? Number(process.argv[5]) : Number(execFileSync('powershell.exe', ['-NoProfile', '-Command', '$p=Start-Process -FilePath $env:FILESTUDIO_TEST_EXE -ArgumentList ([char]34 + $env:FILESTUDIO_TEST_FIXTURE + [char]34) -PassThru; $p.Id'], { encoding:'utf8', env: { ...process.env, FILESTUDIO_TEST_EXE: exe, FILESTUDIO_TEST_FIXTURE: fixture, FILESTUDIO_UI_DATA_DIR: join(root, 'appdata'), FILESTUDIO_UI_STARTUP_LOG: join(root,'startup.log'), WEBVIEW2_USER_DATA_FOLDER: join(root, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } }).trim());
+const child = attach ? null : spawn(exe, [fixture], {
+  cwd: resolve('src-tauri/target/release'),
+  stdio: 'ignore',
+  env: { ...process.env, FILESTUDIO_UI_DATA_DIR: join(root, 'appdata'), FILESTUDIO_UI_STARTUP_LOG: join(root,'startup.log'), WEBVIEW2_USER_DATA_FOLDER: join(root, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --remote-debugging-address=127.0.0.1' }
+});
+if(child) await new Promise((resolve, reject) => { child.once('spawn',resolve); child.once('error',reject); });
+const pid = attach ? Number(process.argv[5]) : child.pid;
 assert.ok(Number.isInteger(pid) && pid > 0);
 let browser;
 const report = { pid, fixture, checks: [], screenshots: [], errors: [] };
@@ -96,6 +102,15 @@ try {
 } catch (error) {
   report.failure = String(error);
   try { report.failureProcessTree = processTree(); } catch (e) { report.processInspectionError = String(e); }
+  // Inspect only the fixture's process tree, and only debugging switches.
+  // Avoid uploading full process command lines or unrelated machine data.
+  try {
+    const ids = report.failureProcessTree?.rows.map(p => p.Id).filter(Number.isInteger) ?? [pid];
+    const command = '$ids=@(' + ids.join(',') + '); @(Get-CimInstance Win32_Process | Where-Object {$_.ProcessId -in $ids} | ForEach-Object { [pscustomobject]@{id=$_.ProcessId;name=$_.Name;debugPort=([regex]::Match($_.CommandLine,"--remote-debugging-port(?:=|\\s+)\\d+")).Value;debugAddress=([regex]::Match($_.CommandLine,"--remote-debugging-address(?:=|\\s+)[0-9.]+")).Value} }) | ConvertTo-Json -Compress';
+    report.debugSwitches = JSON.parse(execFileSync('powershell.exe',['-NoProfile','-Command',command],{encoding:'utf8'}));
+    report.expectedDebugPort = port;
+    report.childExitCode = child?.exitCode;
+  } catch(e) { report.debugInspectionError=String(e); }
   console.error(error);
   try { const page = browser?.contexts()[0]?.pages()[0]; if (page) await screenshot(page,'99-failure'); } catch {}
   process.exitCode = 1;
