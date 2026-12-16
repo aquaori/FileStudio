@@ -234,3 +234,8 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     assert_eq!(r.ratio,65);assert!(!r.active_first&&r.stacked);assert_eq!(r.tabs.current().state.view,View::Grid);assert_eq!(r.other.unwrap().tabs.len(),2);
     assert!(WindowSession::decode(b"FSWIN\x01").is_err());
 }
+
+#[test]fn command_index_is_bounded_and_matches_aliases(){
+    use file_studio::navigation::{CommandItem,match_commands};let items=[CommandItem{id:1,label:"New folder",keywords:"create 新建 文件夹"},CommandItem{id:2,label:"New file",keywords:"create 新建 文件"},CommandItem{id:3,label:"Recycle",keywords:"delete 删除"}];
+    assert_eq!(match_commands(&items,"> folder")[0].id,1);assert_eq!(match_commands(&items,"删除")[0].id,3);assert_eq!(match_commands(&items,"new").len(),2);assert!(match_commands(&items,"unsupported").is_empty());
+}

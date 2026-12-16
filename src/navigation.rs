@@ -47,3 +47,15 @@ pub fn matching_paths(entries:&[crate::Entry],pattern:&str)->Vec<PathBuf>{
 pub fn relative_name(base:&Path,path:&Path)->io::Result<PathBuf>{
     path.strip_prefix(base).map(Path::to_owned).map_err(|_|crate::invalid("item is not inside current folder"))
 }
+
+/// A bounded local command index. Never performs a disk scan or executes a command.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CommandItem{pub id:u16,pub label:&'static str,pub keywords:&'static str}
+pub fn match_commands(commands:&[CommandItem],query:&str)->Vec<CommandItem>{
+    let q=query.trim().trim_start_matches('>').trim().to_lowercase();let terms=q.split_whitespace().collect::<Vec<_>>();
+    let mut rows=commands.iter().filter_map(|c|{
+        let label=c.label.to_lowercase();let hay=format!("{label} {}",c.keywords.to_lowercase());
+        if terms.iter().all(|t|hay.contains(t)){Some((if label==q{0}else if label.starts_with(&q){1}else{2},c.clone()))}else{None}
+    }).collect::<Vec<_>>();
+    rows.sort_by_key(|(score,c)|(*score,c.label));rows.into_iter().take(64).map(|(_,c)|c).collect()
+}
