@@ -760,6 +760,21 @@ mod win{
         if m==WM_DESTROY{unsafe{KillTimer(h,1);PostQuitMessage(0);}return 0;}
         if handled{0}else{unsafe{DefWindowProcW(h,m,a,b)}}
     }
+    fn picker_smoke(cancel:bool)->i32{
+        let until=Instant::now()+Duration::from_secs(12);
+        while Instant::now()<until{
+            APP.with(|a|if let Some(a)=a.borrow_mut().as_mut(){a.poll();});
+            if APP.with(|a|a.borrow().as_ref().is_some_and(|a|a.loaded&&!a.loading)){
+                return APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();
+                    if !cancel{let p=a.picker.as_ref().unwrap();if p.mode==PickerMode::Open{
+                        let indexes=DISPLAY.with(|d|{let d=d.borrow();let list=d.get(&a.c.list).unwrap();list.indices.iter().enumerate().filter(|(_,i)|list.entries[**i].kind==Kind::File).map(|(j,_)|j).take(if p.multiple{2}else{1}).collect::<Vec<_>>()});
+                        for i in indexes{set_selected(a.c.list,i as i32,LV_SELECTED);}
+                    }}
+                    match a.command(if cancel{PICK_CANCEL}else{PICK_OK}){Ok(())=>a.picker_exit,Err(e)=>{eprintln!("{e}");9}}
+                });
+            }std::thread::sleep(Duration::from_millis(20));
+        }10
+    }
     fn self_test(hwnd:H,root:&Path)->bool{
         let deadline=Instant::now()+Duration::from_secs(35);
         let trace=|s:&str|{use std::io::Write;if let Ok(mut f)=std::fs::OpenOptions::new().append(true).create(true).open(root.join("gui-diagnostic.txt")){let _=writeln!(f,"{s}");}};
@@ -851,6 +866,8 @@ mod win{
     }
     pub fn run()->i32{
         let mut args=std::env::args_os().skip(1).collect::<Vec<_>>();
+        let picker_test=args.first().is_some_and(|a|a=="--picker-smoke"||a=="--picker-cancel-smoke");
+        let picker_cancel_test=args.first().is_some_and(|a|a=="--picker-cancel-smoke");if picker_test{args.remove(0);}
         let test=args.first().is_some_and(|a|a=="--self-test");
         let capture=args.first().is_some_and(|a|a=="--capture");
         if capture&&args.len()<3{return 2;}
@@ -872,9 +889,11 @@ mod win{
         if hwnd==0{trace(&format!("CreateWindow: {}",io::Error::last_os_error()));return 4;}trace("window created");
         let picking=picker.is_some();
         let explicit_start=!args.is_empty();
-        let app=match App::new(hwnd,&start,test||capture,picker,explicit_start){Ok(x)=>x,Err(e)=>{trace(&format!("App::new: {e}"));if !test&&!capture{msg(hwnd,"File Studio",&e.to_string(),0x10);}return 5;}};
+        if picker_test&&!picking{return 2;}
+        let app=match App::new(hwnd,&start,test||capture||picker_test,picker,explicit_start){Ok(x)=>x,Err(e)=>{trace(&format!("App::new: {e}"));if !test&&!capture{msg(hwnd,"File Studio",&e.to_string(),0x10);}return 5;}};
         APP.with(|a|*a.borrow_mut()=Some(app));
         trace("controls and workers initialized");
+        if picker_test{return picker_smoke(picker_cancel_test);}
         if test{let ok=self_test(hwnd,&start);trace(if ok{"GUI smoke passed"}else{"GUI smoke failed"});return if ok{0}else{6};}
         if let Some(dir)=capture_dir.as_ref(){return match capture_scenarios(hwnd,&start,dir){Ok(())=>{trace("capture passed");0},Err(e)=>{trace(&format!("capture failed: {e}"));8}};}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);let mut m:Msg=std::mem::zeroed();loop{let r=GetMessageW(&mut m,0,0,0);if r<=0{return if r<0{7}else if picking{APP.with(|a|a.borrow().as_ref().map_or(1,|a|a.picker_exit))}else{m.wparam as i32};}

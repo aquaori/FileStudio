@@ -70,6 +70,35 @@ jobs:
             if ($p.ExitCode -ne 0 -or !(Test-Path "$root/gui-smoke.txt")) { throw "GUI smoke failed: $($p.ExitCode)" }
             Write-Host "Native Win32 window, asynchronous file operations, clipboard, tab and split-pane smoke passed"
           } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+      - name: External caller file picker integration
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/file-studio-desktop.exe).Path
+          $root = Join-Path $env:RUNNER_TEMP "filestudio-picker-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            Set-Content -LiteralPath "$root\a.txt" -Value "original"
+            Set-Content -LiteralPath "$root\b.txt" -Value "original"
+            foreach ($mode in @("open","save","folder","path","cancel")) {
+              $result = Join-Path $root "$mode.json"
+              $actual = if ($mode -eq "cancel") {"open"}else{$mode}
+              $prefix = if ($mode -eq "cancel") {"--picker-cancel-smoke"}else{"--picker-smoke"}
+              $argLine = "$prefix --picker $actual " + '"' + $root + '" "' + $result + '"'
+              if ($mode -eq "open") {$argLine += " --multiple --ext txt"}
+              if ($mode -eq "save") {$argLine += " --name draft --ext txt"}
+              $p = Start-Process -FilePath $exe -ArgumentList $argLine -PassThru
+              if (!$p.WaitForExit(20000)) {$p.Kill();throw "Picker timed out: $mode"}
+              if ($mode -eq "cancel") {if ($p.ExitCode -ne 1 -or (Test-Path $result)) {throw "Cancel contract failed"};continue}
+              if ($p.ExitCode -ne 0 -or !(Test-Path $result)) {throw "Picker failed: $mode / $($p.ExitCode)"}
+              $r = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+              if ($r.version -ne 1) {throw "Picker contract version"}
+              if ($mode -eq "open" -and ($r.paths.Count -ne 2 -or $r.paths -notcontains "$root\a.txt" -or $r.paths -notcontains "$root\b.txt")) {throw "Open result mismatch"}
+              if ($mode -eq "save" -and ($r.paths[0] -ne "$root\draft.txt" -or (Test-Path "$root\draft.txt") -or $r.existing_save_target)) {throw "Save result mismatch or unexpected write"}
+              if ($mode -in @("folder","path") -and $r.paths[0] -ne $root) {throw "Folder result mismatch"}
+            }
+            Write-Host "External caller picker open/save/folder/path/cancel verified"
+          } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
       - name: Windows recycle and cross-volume integration
         if: runner.os == 'Windows'
         shell: pwsh
