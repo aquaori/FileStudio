@@ -229,16 +229,18 @@ mod win {
     }
     fn set(format:u32,mut mem:Mem)->io::Result<()>{if unsafe{SetClipboardData(format,mem.0)}.is_null(){Err(io::Error::last_os_error())}else{mem.0=ptr::null_mut();Ok(())}}
     fn effect_format()->io::Result<u32>{let w=wide(OsStr::new("Preferred DropEffect"));let n=unsafe{RegisterClipboardFormatW(w.as_ptr())};if n==0{Err(io::Error::last_os_error())}else{Ok(n)}}
-    pub fn write_clipboard(hwnd:isize,paths:&[PathBuf],cut:bool)->io::Result<()>{
+    pub fn write_clipboard(hwnd:isize,paths:&[PathBuf],cut:bool)->io::Result<()>{write_clipboard_inner(hwnd,paths,cut,None).map(|_|())}
+    pub fn write_clipboard_if_current(hwnd:isize,paths:&[PathBuf],cut:bool,sequence:u32)->io::Result<bool>{write_clipboard_inner(hwnd,paths,cut,Some(sequence))}
+    fn write_clipboard_inner(hwnd:isize,paths:&[PathBuf],cut:bool,sequence:Option<u32>)->io::Result<bool>{
         if paths.is_empty(){return Err(super::super::invalid("empty clipboard"));}
         // DROPFILES header: pFiles=20, POINT=(0,0), fNC=0, fWide=1.
         let mut data=vec![0u8;20];data[0]=20;data[16]=1;
         for p in paths{let (p,_)=super::super::source(p)?;let p=shell_path(&p);for c in wide(p.as_os_str()){data.extend_from_slice(&c.to_le_bytes());}}
         data.extend_from_slice(&[0,0]);
         let files=buffer(&data)?;let mode=buffer(&(if cut{2u32}else{1u32}).to_le_bytes())?;let fmt=effect_format()?;
-        let _clip=Clip::open(hwnd)?;if unsafe{EmptyClipboard()}==0{return Err(io::Error::last_os_error());}
+        let _clip=Clip::open(hwnd)?;if sequence.is_some_and(|n|clipboard_sequence()!=n){return Ok(false);}if unsafe{EmptyClipboard()}==0{return Err(io::Error::last_os_error());}
         // Put the preferred effect first: on partial failure there is no file list.
-        set(fmt,mode)?;set(15,files)
+        set(fmt,mode)?;set(15,files)?;Ok(true)
     }
     pub fn write_text(hwnd:isize,text:&OsStr)->io::Result<()>{
         let bytes=wide(text).iter().flat_map(|c|c.to_le_bytes()).collect::<Vec<_>>();let m=buffer(&bytes)?;

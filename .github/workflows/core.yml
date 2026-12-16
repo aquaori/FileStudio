@@ -68,7 +68,7 @@ jobs:
             if (!$p.WaitForExit(45000)) { $p.Kill(); throw "GUI smoke timeout" }
             if (Test-Path "$root/gui-diagnostic.txt") { Get-Content "$root/gui-diagnostic.txt" }
             if ($p.ExitCode -ne 0 -or !(Test-Path "$root/gui-smoke.txt")) { throw "GUI smoke failed: $($p.ExitCode)" }
-            Write-Host "Native Win32 window and asynchronous create-file smoke passed"
+            Write-Host "Native Win32 window, asynchronous file operations, clipboard, tab and split-pane smoke passed"
           } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
       - name: Windows recycle and cross-volume integration
         if: runner.os == 'Windows'

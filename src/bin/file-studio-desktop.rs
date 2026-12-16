@@ -6,8 +6,8 @@ fn main(){std::process::exit(win::run());}
 #[cfg(windows)]
 mod win{
     use file_studio::{self as core,session::{Tabs,Tab,View},tasks::{Action,Plan,Record,History,Cancel},Entry,Kind,Sort};
-    use std::{cell::RefCell,ffi::{OsStr,OsString,c_void},io,os::windows::ffi::{OsStrExt,OsStringExt},path::{Path,PathBuf},ptr,rc::Rc,
-        sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,Ordering},mpsc::{self,Sender,Receiver}},time::{Duration,Instant}};
+    use std::{cell::RefCell,collections::HashMap,ffi::{OsStr,OsString,c_void},io,os::windows::ffi::{OsStrExt,OsStringExt},path::{Path,PathBuf},ptr,rc::Rc,
+        sync::{Arc,Mutex,Condvar,atomic::{AtomicBool,AtomicU64,Ordering},mpsc::{self,Sender,Receiver}},time::{Duration,Instant}};
     type H=isize;
     type W=usize;type L=isize;
     const WS_CHILD:u32=0x40000000;const WS_VISIBLE:u32=0x10000000;const WS_TABSTOP:u32=0x00010000;
@@ -21,7 +21,7 @@ mod win{
     const DELETE:u16=126;const PERMANENT:u16=127;const OPEN:u16=128;const PROPS:u16=129;const PATHCOPY:u16=130;
     const GROUP:u16=131;const UNDO:u16=132;const HISTORY:u16=133;const HIDDEN:u16=134;const RESTORESEL:u16=135;
     const SORT:u16=136;const VIEW:u16=137;const CANCEL:u16=138;const NEW_WINDOW:u16=139;
-    const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
+    const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
     #[repr(C)]struct Point{x:i32,y:i32}
     #[repr(C)]struct Rect{left:i32,top:i32,right:i32,bottom:i32}
     #[repr(C)]struct Msg{hwnd:H,message:u32,wparam:W,lparam:L,time:u32,pt:Point,private:u32}
@@ -40,7 +40,7 @@ mod win{
         fn MoveWindow(h:H,x:i32,y:i32,w:i32,ht:i32,repaint:i32)->i32;fn GetClientRect(h:H,r:*mut Rect)->i32;fn LoadCursorW(h:H,name:*const u16)->H;
         fn SetTimer(h:H,id:W,ms:u32,proc:usize)->W;fn KillTimer(h:H,id:W)->i32;fn GetKeyState(key:i32)->i16;fn SetFocus(h:H)->H;
         fn MessageBoxW(h:H,text:*const u16,title:*const u16,flags:u32)->i32;fn InvalidateRect(h:H,r:*const Rect,erase:i32)->i32;
-        fn GetFocus()->H;fn GetCursorPos(p:*mut Point)->i32;
+        fn GetFocus()->H;fn EnableWindow(h:H,on:i32)->i32;fn GetCursorPos(p:*mut Point)->i32;
         fn CreatePopupMenu()->H;fn AppendMenuW(h:H,flags:u32,id:W,text:*const u16)->i32;fn TrackPopupMenu(h:H,flags:u32,x:i32,y:i32,res:i32,owner:H,rect:*const Rect)->i32;fn DestroyMenu(h:H)->i32;
         fn IsWindow(h:H)->i32;fn IsDialogMessageW(h:H,m:*mut Msg)->i32;
         fn SetProcessDPIAware()->i32;
@@ -66,8 +66,21 @@ mod win{
     fn place(h:H,x:i32,y:i32,w:i32,ht:i32){unsafe{MoveWindow(h,x,y,w.max(1),ht.max(1),1);}}
     #[derive(Clone)]struct Display{entries:Rc<Vec<Entry>>,indices:Vec<usize>}
     impl Default for Display{fn default()->Self{Self{entries:Rc::new(Vec::new()),indices:Vec::new()}}}
-    thread_local!{static APP:RefCell<Option<App>>=const{RefCell::new(None)};static DISPLAY:RefCell<Display>=RefCell::new(Display::default());}
-    fn row_at(i:i32)->Option<Entry>{DISPLAY.with(|d|{let d=d.borrow();d.indices.get(i as usize).map(|&n|d.entries[n].clone())})}
+    thread_local!{static APP:RefCell<Option<App>>=const{RefCell::new(None)};static DISPLAY:RefCell<HashMap<H,Display>>=RefCell::new(HashMap::new());}
+    fn row_at(list:H,i:i32)->Option<Entry>{DISPLAY.with(|d|{let d=d.borrow();let d=d.get(&list)?;d.indices.get(i as usize).map(|&n|d.entries[n].clone())})}
+    fn visible_entries(list:H)->Vec<Entry>{DISPLAY.with(|d|d.borrow().get(&list).map(|d|d.indices.iter().map(|&i|d.entries[i].clone()).collect()).unwrap_or_default())}
+    fn clear_list(list:H){DISPLAY.with(|d|{d.borrow_mut().remove(&list);});send(list,LVM+47,0,0);}
+    fn render_list(list:H,entries:&Rc<Vec<Entry>>,tab:&Tab)->usize{
+        let filter=tab.state.filter.to_lowercase();
+        let indices=entries.iter().enumerate().filter(|(_,e)|(tab.state.show_hidden||!e.hidden)&&(filter.is_empty()||e.name.to_string_lossy().to_lowercase().contains(&filter))).map(|(i,_)|i).collect::<Vec<_>>();
+        let count=indices.len();
+        DISPLAY.with(|d|{d.borrow_mut().insert(list,Display{entries:entries.clone(),indices});});
+        set_selected(list,-1,0);send(list,LVM+47,count,0);
+        DISPLAY.with(|d|{let d=d.borrow();if let Some(d)=d.get(&list){for (i,&n) in d.indices.iter().enumerate(){if tab.selection.current().contains(&d.entries[n].path){set_selected(list,i as i32,LV_SELECTED);}}}});
+        if count>0{send(list,LVM+19,tab.state.scroll.min(count-1),0);}
+        unsafe{InvalidateRect(list,ptr::null(),1);}
+        count
+    }
     fn format_size(v:Option<u64>)->String{match v{None=>String::new(),Some(n) if n<1024=>format!("{n} B"),Some(n) if n<1024*1024=>format!("{:.1} KB",n as f64/1024.),Some(n)=>format!("{:.1} MB",n as f64/(1024.*1024.))}}
     fn age(t:Option<std::time::SystemTime>)->String{match t.and_then(|x|x.elapsed().ok()){Some(d) if d.as_secs()<60=>"Just now".into(),Some(d) if d.as_secs()<3600=>format!("{} min ago",d.as_secs()/60),Some(d) if d.as_secs()<86400=>format!("{} hr ago",d.as_secs()/3600),Some(d)=>format!("{} days ago",d.as_secs()/86400),None=>"—".into()}}
     fn selected_indices(list:H)->Vec<i32>{let mut out=Vec::new();let mut i=-1isize;loop{i=send(list,LVM+12,i as W,LV_SELECTED as L);if i<0{break;}out.push(i as i32);}out}
@@ -76,43 +89,55 @@ mod win{
     #[derive(Clone)]enum Nav{To(PathBuf),Back,Forward,Up,Refresh}
     struct BrowseReq{seq:u64,tab:usize,model:Tab,nav:Nav}
     struct BrowseResult{seq:u64,tab:usize,result:io::Result<(Tab,Vec<Entry>,usize)>}
-    struct Browser{pending:Arc<(Mutex<Option<BrowseReq>>,Condvar)>,latest:Arc<AtomicU64>,rx:Receiver<BrowseResult>}
+    struct Browser{pending:Arc<(Mutex<Option<BrowseReq>>,Condvar)>,latest:Arc<AtomicU64>,stop:Arc<AtomicBool>,rx:Receiver<BrowseResult>}
     impl Browser{
         fn new()->Self{
             let pending:Arc<(Mutex<Option<BrowseReq>>,Condvar)>=Arc::new((Mutex::new(None),Condvar::new()));
-            let latest=Arc::new(AtomicU64::new(0));let p=pending.clone();let l=latest.clone();let (tx,rx)=mpsc::channel();
+            let latest=Arc::new(AtomicU64::new(0));let stop=Arc::new(AtomicBool::new(false));let stopping=stop.clone();let p=pending.clone();let l=latest.clone();let (tx,rx)=mpsc::channel();
             std::thread::spawn(move||loop{
-                let mut req={let (m,c)=&*p;let mut guard=m.lock().unwrap();while guard.is_none(){guard=c.wait(guard).unwrap();}guard.take().unwrap()};
+                let mut req={let (m,c)=&*p;let mut guard=m.lock().unwrap();while guard.is_none()&&!stopping.load(Ordering::Acquire){guard=c.wait(guard).unwrap();}if stopping.load(Ordering::Acquire){break;}guard.take().unwrap()};
                 let result=(||{
                     match req.nav{Nav::To(ref path)=>req.model.change(|n|n.navigate(path))?,Nav::Back=>req.model.change(|n|n.back())?,Nav::Forward=>req.model.change(|n|n.forward())?,Nav::Up=>req.model.change(|n|n.up())?,Nav::Refresh=>{}}
                     let mut stream=core::DirectoryStream::open(req.model.nav.current())?;let mut entries=Vec::new();let mut errors=0;
-                    loop{if l.load(Ordering::Acquire)!=req.seq{return Err(io::Error::new(io::ErrorKind::Interrupted,"superseded"));}
+                    loop{if stopping.load(Ordering::Acquire)||l.load(Ordering::Acquire)!=req.seq{return Err(io::Error::new(io::ErrorKind::Interrupted,"superseded"));}
                         let batch=stream.batch(256)?;if batch.is_empty(){break;}for e in batch{match e{Ok(e)=>entries.push(e),Err(_)=>errors+=1,}}}
                     core::sort_entries(&mut entries,req.model.state.sort,req.model.state.descending);
                     Ok((req.model,entries,errors))
                 })();
                 if l.load(Ordering::Acquire)==req.seq&&tx.send(BrowseResult{seq:req.seq,tab:req.tab,result}).is_err(){break;}
             });
-            Self{pending,latest,rx}
+            Self{pending,latest,stop,rx}
         }
         fn request(&self,tab:usize,model:Tab,nav:Nav)->u64{let seq=self.latest.fetch_add(1,Ordering::AcqRel)+1;let (m,c)=&*self.pending;*m.lock().unwrap()=Some(BrowseReq{seq,tab,model,nav});c.notify_one();seq}
     }
+    impl Drop for Browser{fn drop(&mut self){self.stop.store(true,Ordering::Release);self.latest.fetch_add(1,Ordering::AcqRel);let (m,c)=&*self.pending;let _guard=m.lock().unwrap();c.notify_all();}}
     enum TaskEvent{Item(usize,Record),Done(usize,usize)}
     struct Work{plans:Vec<Plan>,cancel:Cancel,guard_creation:bool}
     struct Worker{tx:Sender<Work>,rx:Receiver<TaskEvent>}
     impl Worker{fn new()->Self{let (tx,requests)=mpsc::channel::<Work>();let (events,rx)=mpsc::channel();std::thread::spawn(move||while let Ok(w)=requests.recv(){let total=w.plans.len();let n=core::tasks::run_batch_guarded(w.plans,&w.cancel,w.guard_creation,|n,r|{let _=events.send(TaskEvent::Item(n,r));});if events.send(TaskEvent::Done(n,total)).is_err(){break;}});Self{tx,rx}}}
     struct Controls{tabs:H,address:H,filter:H,name:H,locations:H,list:H,status:H,buttons:Vec<(u16,H)>}
+    struct OtherPane{list:H,tabs:Tabs,entries:Rc<Vec<Entry>>,browser:Browser,seq:u64,loaded:bool,loading:bool,error:Option<String>}
+    impl OtherPane{
+        fn refresh(&mut self){self.capture();self.seq=self.browser.request(self.tabs.active,self.tabs.current().clone(),Nav::Refresh);self.loaded=false;self.loading=true;self.error=None;clear_list(self.list);}
+        fn capture(&mut self){if self.loaded{let paths=selected_indices(self.list).into_iter().filter_map(|i|row_at(self.list,i)).map(|e|e.path).collect::<Vec<_>>();self.tabs.current_mut().selection.set(paths);self.tabs.current_mut().state.scroll=send(self.list,LVM+39,0,0).max(0) as usize;}}
+        fn poll(&mut self)->bool{
+            let mut changed=false;while let Ok(r)=self.browser.rx.try_recv(){if r.seq!=self.seq||r.tab!=self.tabs.active{continue;}self.loading=false;changed=true;match r.result{
+                Ok((tab,entries,errors))=>{self.tabs.tabs[r.tab]=tab;self.entries=Rc::new(entries);self.loaded=true;render_list(self.list,&self.entries,self.tabs.current());if errors>0{self.error=Some(format!("{errors} unreadable items"));}}
+                Err(e)=>{self.loaded=false;self.error=Some(e.to_string());}
+            }}changed
+        }
+    }
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,
     }
     impl App{
         fn new(hwnd:H,start:&Path,self_test:bool)->io::Result<Self>{
             let mut buttons=Vec::new();for (id,label) in [
                 (BACK,"Back"),(FORWARD,"Forward"),(UP,"Up"),(REFRESH,"Refresh"),(GO,"Go"),(NEWTAB,"+ Tab"),(CLOSETAB,"Close tab"),(RESTORETAB,"Restore tab"),
                 (NEWFILE,"New file"),(NEWDIR,"New folder"),(RENAME,"Rename"),(GROUP,"Group"),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(OPEN,"Open"),(DELETE,"Recycle"),(PERMANENT,"Delete..."),
-                (PROPS,"Properties"),(PATHCOPY,"Copy path"),(UNDO,"Undo"),(HISTORY,"History"),(HIDDEN,"Hidden"),(RESTORESEL,"Restore selection"),(SORT,"Sort"),(VIEW,"View"),(CANCEL,"Cancel task"),(NEW_WINDOW,"New window"),(SETTINGS,"Settings")
+                (PROPS,"Properties"),(PATHCOPY,"Copy path"),(UNDO,"Undo"),(HISTORY,"History"),(HIDDEN,"Hidden"),(RESTORESEL,"Restore selection"),(SORT,"Sort"),(VIEW,"View"),(CANCEL,"Cancel task"),(NEW_WINDOW,"New window"),(SETTINGS,"Settings"),(SPLIT,"Split"),(TO_OTHER_COPY,"Copy to pane"),(TO_OTHER_MOVE,"Move to pane")
             ]{buttons.push((id,child(hwnd,id,"BUTTON",label,0,0)?));}
             let tabs_control=child(hwnd,TAB,"COMBOBOX","",3|0x00200000,0)?;
             let address=child(hwnd,ADDRESS,"EDIT","",0x80,0x200)?;
@@ -121,6 +146,12 @@ mod win{
             let locations=child(hwnd,LOC,"LISTBOX","",1|0x00200000|0x100,0x200)?;
             let list=child(hwnd,LIST,"SysListView32","",1|8|0x1000|0x00200000,0x200)?;
             let status=child(hwnd,0,"STATIC","Starting...",0,0)?;
+            let spare_list=child(hwnd,LIST2,"SysListView32","",1|8|0x1000|0x00200000,0x200)?;
+            let label_a=child(hwnd,0,"STATIC","",0,0)?;
+            let label_b=child(hwnd,0,"STATIC","",0,0)?;
+            unsafe{ShowWindow(spare_list,0);ShowWindow(label_a,0);ShowWindow(label_b,0);}
+            send(spare_list,LVM+54,0,0x20|0x10000|0x4000);
+            for (i,label,width) in [(0,"Name",360),(1,"Type",100),(2,"Size",105),(3,"Modified",130)]{column(spare_list,i,label,width);}
             send(list,LVM+54,0,0x20|0x10000|0x4000);
             for (i,label,width) in [(0,"Name",360),(1,"Type",100),(2,"Size",105),(3,"Modified",130)]{column(list,i,label,width);}
             send(filter,0x1501,1,ws("Filter this folder").as_ptr() as L);
@@ -131,7 +162,7 @@ mod win{
             let session_path=if self_test{None}else{std::env::var_os("LOCALAPPDATA").map(|p|PathBuf::from(p).join("FileStudio").join("CoreAlpha").join("session.bin"))};
             let persist_session=session_path.as_ref().is_some_and(|p|p.is_file());
             let tabs=if persist_session&&std::env::args_os().nth(1).is_none(){session_path.as_ref().and_then(|p|Tabs::load(p).ok()).unwrap_or(Tabs::new(start)?)}else{Tabs::new(start)?};
-            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session};
+            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false};
             app.tab_labels();app.layout();app.browse(Nav::Refresh);unsafe{DragAcceptFiles(hwnd,1);SetTimer(hwnd,1,40,0);}
             Ok(app)
         }
@@ -146,33 +177,67 @@ mod win{
             place(self.c.address,pad,50,width-290,29);place(self.button(GO),width-273,50,50,29);place(self.c.filter,width-215,50,205,29);
             place(self.c.name,pad,89,width-20,28);
             x=pad;let mut y=127;
-            for (id,ww) in [(NEWFILE,78),(NEWDIR,87),(RENAME,71),(GROUP,64),(COPY,56),(CUT,54),(PASTE,61),(OPEN,59),(DELETE,72),(PERMANENT,76),(PROPS,84),(PATHCOPY,82),(UNDO,56),(HISTORY,66),(HIDDEN,68),(RESTORESEL,122),(SORT,57),(VIEW,57),(CANCEL,93),(SETTINGS,75)]{
+            for (id,ww) in [(NEWFILE,78),(NEWDIR,87),(RENAME,71),(GROUP,64),(COPY,56),(CUT,54),(PASTE,61),(OPEN,59),(DELETE,72),(PERMANENT,76),(PROPS,84),(PATHCOPY,82),(UNDO,56),(HISTORY,66),(HIDDEN,68),(RESTORESEL,122),(SORT,57),(VIEW,57),(CANCEL,93),(SETTINGS,75),(SPLIT,55),(TO_OTHER_COPY,100),(TO_OTHER_MOVE,100)]{
                 if x+ww>width-pad{x=pad;y+=33;}place(self.button(id),x,y,ww,28);x+=ww+5;
             }
             let top=y+40;place(self.c.locations,pad,top,left-10,height-top-43);
-            place(self.c.list,left+10,top,width-left-20,height-top-43);place(self.c.status,pad,height-30,width-20,24);
-            send(self.c.list,LVM+30,0,(width-left-365).max(160) as L);
+            let x=left+10;let w=width-left-20;let available=height-top-43;
+            place(self.c.status,pad,height-30,width-20,24);
+            if let Some(o)=&self.other{
+                unsafe{ShowWindow(self.label_a,5);ShowWindow(self.label_b,5);ShowWindow(o.list,5);}
+                let (first,second)=if self.active_first{(self.c.list,o.list)}else{(o.list,self.c.list)};
+                if self.split_stacked{
+                    let h=(available-8)/2;place(self.label_a,x,top,w,22);place(first,x,top+24,w,h-24);
+                    place(self.label_b,x,top+h+8,w,22);place(second,x,top+h+32,w,available-h-32);
+                    for l in [first,second]{send(l,LVM+30,0,(w-340).max(140) as L);}
+                }else{
+                    let a=(w-8)/2;let b=w-a-8;place(self.label_a,x,top,a,22);place(first,x,top+24,a,available-24);
+                    place(self.label_b,x+a+8,top,b,22);place(second,x+a+8,top+24,b,available-24);
+                    for l in [first,second]{send(l,LVM+30,0,(a-220).max(120) as L);send(l,LVM+30,1,80);send(l,LVM+30,2,85);send(l,LVM+30,3,90);}
+                }
+                self.pane_labels();
+            }else{
+                unsafe{ShowWindow(self.label_a,0);ShowWindow(self.label_b,0);ShowWindow(self.spare_list,0);}
+                place(self.c.list,x,top,w,available);send(self.c.list,LVM+30,0,(w-340).max(160) as L);
+            }
+            unsafe{EnableWindow(self.button(TO_OTHER_COPY),self.other.is_some() as i32);EnableWindow(self.button(TO_OTHER_MOVE),self.other.is_some() as i32);}
+
         }
         fn tab_labels(&self){
             send(self.c.tabs,0x14b,0,0);
             for (i,t) in self.tabs.tabs.iter().enumerate(){let label=t.title.clone().unwrap_or_else(||core::platform::shell_path(t.nav.current()).into_os_string());let s=format!("{}{}  {}",if t.pinned{"[Pinned] "}else{""},i+1,label.to_string_lossy());send(self.c.tabs,0x143,0,ws(&s).as_ptr() as L);}
             send(self.c.tabs,0x14e,self.tabs.active,0);
         }
-        fn capture(&mut self){if !self.loaded{return;}let paths=selected_indices(self.c.list).into_iter().filter_map(row_at).map(|e|e.path).collect::<Vec<_>>();let tab=self.tabs.current_mut();tab.selection.set(paths);tab.state.scroll=send(self.c.list,LVM+39,0,0).max(0) as usize;}
-        fn clear(&mut self){self.loaded=false;self.entries=Rc::new(Vec::new());DISPLAY.with(|d|*d.borrow_mut()=Display::default());send(self.c.list,LVM+47,0,0);}
+        fn capture(&mut self){if !self.loaded{return;}let paths=selected_indices(self.c.list).into_iter().filter_map(|i|row_at(self.c.list,i)).map(|e|e.path).collect::<Vec<_>>();let tab=self.tabs.current_mut();tab.selection.set(paths);tab.state.scroll=send(self.c.list,LVM+39,0,0).max(0) as usize;}
+        fn clear(&mut self){self.loaded=false;self.entries=Rc::new(Vec::new());clear_list(self.c.list);}
         fn browse(&mut self,nav:Nav){self.capture();self.seq=self.browser.request(self.tabs.active,self.tabs.current().clone(),nav);self.loading=true;self.clear();self.status("Loading folder...");}
         fn render(&mut self){
             if !self.loaded{return;}
-            let tab=self.tabs.current();
-            let filter=tab.state.filter.to_lowercase();let indices=self.entries.iter().enumerate().filter(|(_,e)|(tab.state.show_hidden||!e.hidden)&&(filter.is_empty()||e.name.to_string_lossy().to_lowercase().contains(&filter))).map(|(i,_)|i).collect::<Vec<_>>();
-            let count=indices.len();DISPLAY.with(|d|*d.borrow_mut()=Display{entries:self.entries.clone(),indices});
-            set_selected(self.c.list,-1,0);send(self.c.list,LVM+47,count,0);
-            DISPLAY.with(|d|{let d=d.borrow();for (i,&n) in d.indices.iter().enumerate(){if tab.selection.current().contains(&d.entries[n].path){set_selected(self.c.list,i as i32,LV_SELECTED);}}});
-            if count>0{send(self.c.list,LVM+19,tab.state.scroll.min(count-1),0);}
-            unsafe{InvalidateRect(self.c.list,ptr::null(),1);}
-            self.status(&format!("{count} visible / {} items",self.entries.len()));
+            let count=render_list(self.c.list,&self.entries,self.tabs.current());
+            self.status(&format!("{count} visible / {} items",self.entries.len()));self.pane_labels();
         }
-        fn current_paths(&self)->Vec<PathBuf>{if !self.loaded{return Vec::new();}selected_indices(self.c.list).into_iter().filter_map(row_at).map(|e|e.path).collect()}
+        fn pane_labels(&self){
+            if let Some(o)=&self.other{
+                let active=format!("Active: {}",core::platform::shell_path(self.tabs.current().nav.current()).display());
+                let other=format!("{}{}",core::platform::shell_path(o.tabs.current().nav.current()).display(),if o.loading{" (loading)".into()}else{o.error.as_ref().map(|s|format!(" ({s})")).unwrap_or_default()});
+                let (a,b)=if self.active_first{(active,other)}else{(other,active)};set(self.label_a,OsStr::new(&a));set(self.label_b,OsStr::new(&b));
+            }
+        }
+        fn split(&mut self)->io::Result<()>{
+            if let Some(o)=self.other.take(){self.spare_list=o.list;clear_list(o.list);unsafe{ShowWindow(o.list,0);}self.active_first=true;self.layout();return Ok(());}
+            self.capture();
+            let mut o=OtherPane{list:self.spare_list,tabs:Tabs::new(self.tabs.current().nav.current())?,entries:Rc::new(Vec::new()),browser:Browser::new(),seq:0,loaded:false,loading:false,error:None};
+            o.refresh();self.other=Some(o);self.active_first=true;self.layout();Ok(())
+        }
+        fn activate_other(&mut self){
+            self.capture();let Some(o)=self.other.as_mut()else{return;};
+            std::mem::swap(&mut self.c.list,&mut o.list);std::mem::swap(&mut self.tabs,&mut o.tabs);std::mem::swap(&mut self.entries,&mut o.entries);std::mem::swap(&mut self.browser,&mut o.browser);
+            std::mem::swap(&mut self.seq,&mut o.seq);std::mem::swap(&mut self.loaded,&mut o.loaded);std::mem::swap(&mut self.loading,&mut o.loading);
+            self.active_first=!self.active_first;self.filter_pending=false;
+            set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());set(self.c.filter,OsStr::new(&self.tabs.current().state.filter));self.tab_labels();self.pane_labels();
+            if self.loading{self.status("Loading active pane...");}else if self.loaded{self.status(&format!("{} items in active pane",self.entries.len()));}else{self.status("Active pane unavailable; retry refresh");}
+        }
+        fn current_paths(&self)->Vec<PathBuf>{if !self.loaded{return Vec::new();}selected_indices(self.c.list).into_iter().filter_map(|i|row_at(self.c.list,i)).map(|e|e.path).collect()}
         fn one(&self)->io::Result<PathBuf>{let p=self.current_paths();if p.len()!=1{Err(io::Error::other("Select exactly one item"))}else{Ok(p.into_iter().next().unwrap())}}
         fn ready(&self)->io::Result<()> {if self.loading||!self.loaded{return Err(io::Error::other("Wait for current folder to load"));}if self.cancel.is_some(){return Err(io::Error::other("A file task is already running"));}Ok(())}
         fn start(&mut self,plans:Vec<Plan>)->io::Result<()>{
@@ -231,9 +296,20 @@ mod win{
                 SORT=>{let s=self.tabs.current().state.sort;self.sort_by(match s{Sort::Name=>Sort::Size,Sort::Size=>Sort::Modified,Sort::Modified=>Sort::Kind,Sort::Kind=>Sort::Name});}
                 VIEW=>{self.capture();let t=self.tabs.current_mut();t.state.view=if t.state.view==View::Details{View::List}else{View::Details};send(self.c.list,LVM+142,if t.state.view==View::List{3}else{1},0);self.render();}
                 CANCEL=>{if let Some(c)=&self.cancel{c.cancel();self.status("Cancelling after current item...");}}
+                SPLIT=>self.split()?,
+                SWAP_PANES=>{if self.other.is_some(){self.active_first=!self.active_first;self.layout();}},
+                SPLIT_ORIENTATION=>{self.split_stacked=!self.split_stacked;self.layout();}
+                TO_OTHER_COPY|TO_OTHER_MOVE=>{
+                    self.ready()?;let o=self.other.as_ref().ok_or_else(||io::Error::other("Open a second pane first"))?;
+                    if o.loading||!o.loaded{return Err(io::Error::other("Destination pane is unavailable"));}
+                    let dest=o.tabs.current().nav.current().to_owned();let paths=self.current_paths();
+                    if paths.is_empty(){return Err(io::Error::other("Select files in the active pane"));}
+                    if id==TO_OTHER_MOVE&&msg(self.hwnd,"Move to other pane",&format!("Move {} item(s) to {}?",paths.len(),dest.display()),0x24)!=6{return Ok(());}
+                    self.start(self.batch(if id==TO_OTHER_MOVE{Action::Move}else{Action::Copy},paths,Some(&dest),false)?)?;
+                }
                 SETTINGS=>{
                     let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
-                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension"),(REDO,"Redo last operation")]{
+                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension"),(REDO,"Redo last operation"),(SWAP_PANES,"Swap panes"),(SPLIT_ORIENTATION,"Toggle split direction")]{
                         unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
                     }
                     let mut p=Point{x:0,y:0};unsafe{GetCursorPos(&mut p);}
@@ -248,8 +324,8 @@ mod win{
                 PIN_TAB=>{let t=self.tabs.current_mut();t.pinned=!t.pinned;self.tab_labels();}
                 RENAME_TAB=>{let name=text(self.c.name);self.tabs.current_mut().title=if name.is_empty(){None}else{Some(name)};self.tab_labels();}
                 TAB_LEFT|TAB_RIGHT=>{let i=self.tabs.active;let j=if id==TAB_LEFT{i.saturating_sub(1)}else{(i+1).min(self.tabs.tabs.len()-1)};self.tabs.reorder(i,j)?;self.tab_labels();}
-                INVERT=>{self.capture();let paths=DISPLAY.with(|d|{let d=d.borrow();d.indices.iter().map(|&i|d.entries[i].clone()).collect::<Vec<_>>()});self.tabs.current_mut().selection.invert(&paths);self.render();}
-                SAME_EXT=>{let p=self.one()?;let ext=p.extension().ok_or_else(||io::Error::other("Item has no extension"))?;let paths=DISPLAY.with(|d|{let d=d.borrow();d.indices.iter().map(|&i|d.entries[i].clone()).collect::<Vec<_>>()});self.tabs.current_mut().selection.by_extension(&paths,ext);self.render();}
+                INVERT=>{self.capture();let paths=visible_entries(self.c.list);self.tabs.current_mut().selection.invert(&paths);self.render();}
+                SAME_EXT=>{let p=self.one()?;let ext=p.extension().ok_or_else(||io::Error::other("Item has no extension"))?;let paths=visible_entries(self.c.list);self.tabs.current_mut().selection.by_extension(&paths,ext);self.render();}
                 OPEN_WITH=>{let p=self.one()?;core::platform::open_with(self.hwnd,&p)?;}
                 NEW_WINDOW=>{std::process::Command::new(std::env::current_exe()?).arg(self.tabs.current().nav.current()).spawn()?;}
                 _=>{}
@@ -261,6 +337,7 @@ mod win{
                 Ok((tab,entries,errors))=>{self.tabs.tabs[r.tab]=tab;self.entries=Rc::new(entries);self.loaded=true;set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());set(self.c.filter,OsStr::new(&self.tabs.current().state.filter));self.filter_pending=false;self.tab_labels();self.render();if errors>0{self.status(&format!("{errors} entries could not be read"));}if let Some(s)=self.completion_feedback.take(){self.status(&s);}}
                 Err(e)=>{set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());self.error(e);}
             }}
+            let other_changed=self.other.as_mut().is_some_and(|o|o.poll());if other_changed{self.pane_labels();}
             if self.filter_pending&&self.loaded{self.filter_pending=false;self.capture();self.tabs.current_mut().state.filter=text(self.c.filter).to_string_lossy().into_owned();self.render();}
             while let Ok(event)=self.worker.rx.try_recv(){match event{
                 TaskEvent::Item(n,r)=>{if let Err(e)=&r.result{self.task_failed+=1;self.task_error=Some(e.clone());}else{self.task_succeeded.push(r.source.clone());}self.history.push(r);self.status(&format!("Task {n}/{} • {} failed",self.task_total,self.task_failed));}
@@ -269,12 +346,15 @@ mod win{
                     if let Some((sequence,paths))=self.task_cut.take(){
                         if core::platform::clipboard_sequence()==sequence{
                             let remaining=paths.into_iter().filter(|p|!self.task_succeeded.iter().any(|x|x==p||core::platform::shell_path(x)==core::platform::shell_path(p))).collect::<Vec<_>>();
-                            if remaining.is_empty(){let _=core::platform::clear_clipboard_if_current(self.hwnd,sequence);}
-                            // Partial cut: leave external clipboard unchanged rather than overwrite a newer data object.
+                            if remaining.is_empty(){let _=core::platform::clear_clipboard_if_current(self.hwnd,sequence);self.clipboard_cut=None;}
+                            else if self.clipboard_cut.as_ref().is_some_and(|(n,_)|*n==sequence){
+                                if core::platform::write_clipboard_if_current(self.hwnd,&remaining,true,sequence).unwrap_or(false){self.clipboard_cut=Some((core::platform::clipboard_sequence(),remaining));}
+                            }
+                            // Never replace an external or newer clipboard object on partial completion.
                         }
                     }
                     let status=format!("Task complete: {n}/{total}, {} failed{}",self.task_failed,self.task_error.as_ref().map(|s|format!(": {s}")).unwrap_or_default());
-                    self.browse(Nav::Refresh);self.status(&status);self.completion_feedback=Some(status);
+                    self.browse(Nav::Refresh);if let Some(o)=self.other.as_mut(){o.refresh();}self.status(&status);self.completion_feedback=Some(status);
                 }
             }}
         }
@@ -290,7 +370,7 @@ mod win{
             else if key==0x74{Some(REFRESH)}
             else if ctrl()&&key==b'L' as u32{unsafe{SetFocus(self.c.address);};send(self.c.address,0xb1,0,-1);return true;}
             else if ctrl()&&key==b'F' as u32{unsafe{SetFocus(self.c.filter);};return true;}
-            else if ctrl()&&key==b'T' as u32{Some(NEWTAB)}else if ctrl()&&shift()&&key==b'T' as u32{Some(RESTORETAB)}
+            else if ctrl()&&key==9{let i=(self.tabs.active+1)%self.tabs.tabs.len();if let Err(e)=self.switch(i){self.error(e);}return true;}else if ctrl()&&key==b'T' as u32{Some(NEWTAB)}else if ctrl()&&shift()&&key==b'T' as u32{Some(RESTORETAB)}
             else if ctrl()&&key==b'W' as u32{Some(CLOSETAB)}
             else if alt()&&key==0x25{Some(BACK)}else if alt()&&key==0x27{Some(FORWARD)}else if alt()&&key==0x26{Some(UP)}
             else if list&&ctrl()&&key==b'A' as u32{set_selected(self.c.list,-1,LV_SELECTED);return true;}
@@ -302,9 +382,9 @@ mod win{
         }
     }
     extern "system" fn wnd(h:H,m:u32,a:W,b:L)->L{
-        if m==WM_NOTIFY&&b!=0{unsafe{let hdr=&*(b as *const Header);if hdr.id==LIST as W&&hdr.code == -177{
+        if m==WM_NOTIFY&&b!=0{unsafe{let hdr=&*(b as *const Header);if (hdr.id==LIST as W||hdr.id==LIST2 as W)&&hdr.code == -177{
             let disp=&mut *(b as *mut Disp);if disp.item.mask&1!=0&&!disp.item.text.is_null()&&disp.item.text_max>0{
-                let value=row_at(disp.item.item).map(|e|match disp.item.sub{0=>e.name,1=>OsString::from(match e.kind{Kind::Directory=>"Folder",Kind::File=>"File",Kind::Link=>"Link / reparse",Kind::Other=>"Other"}),2=>OsString::from(format_size(e.size)),_=>OsString::from(age(e.modified))}).unwrap_or_default();
+                let value=row_at(hdr.hwnd,disp.item.item).map(|e|match disp.item.sub{0=>e.name,1=>OsString::from(match e.kind{Kind::Directory=>"Folder",Kind::File=>"File",Kind::Link=>"Link / reparse",Kind::Other=>"Other"}),2=>OsString::from(format_size(e.size)),_=>OsString::from(age(e.modified))}).unwrap_or_default();
                 let v=w(&value);let n=(disp.item.text_max as usize-1).min(v.len()-1);ptr::copy_nonoverlapping(v.as_ptr(),disp.item.text,n);*disp.item.text.add(n)=0;
             }return 0;
         }}}
@@ -316,15 +396,17 @@ mod win{
                 WM_TIMER=>{app.poll();true}
                 WM_COMMAND=>{let id=(a&0xffff) as u16;let code=(a>>16) as u16;
                     if id==FILTER&&code==0x300{app.filter_pending=true;}
-                    else if (id==TAB&&code==1)||(id==LOC&&code==2)||(id>=101&&id!=TAB&&id!=LOC&&id!=ADDRESS&&id!=NAME&&id!=FILTER&&id!=LIST&&code==0){if let Err(e)=app.command(id){app.error(e);}}
+                    else if (id==TAB&&code==1)||(id==LOC&&code==2)||(id>=101&&id!=TAB&&id!=LOC&&id!=ADDRESS&&id!=NAME&&id!=FILTER&&id!=LIST&&id!=LIST2&&code==0){if let Err(e)=app.command(id){app.error(e);}}
                     true
                 }
-                WM_NOTIFY if b!=0=>{unsafe{let hdr=&*(b as *const Header);if hdr.id==LIST as W{
+                WM_NOTIFY if b!=0=>{unsafe{let hdr=&*(b as *const Header);if hdr.id==LIST as W||hdr.id==LIST2 as W{
+                    if app.other.as_ref().is_some_and(|o|o.list==hdr.hwnd)&&matches!(hdr.code,-7|-3|-108|-109){app.activate_other();}
+                    if hdr.hwnd!=app.c.list{return true;}
                     if hdr.code == -3{if let Err(e)=app.command(OPEN){app.error(e);}}
                     else if hdr.code == -109{let paths=app.current_paths();if !paths.is_empty(){match core::platform::drag_copy(h,&paths){Ok(true)=>app.status("Copied files via Shell drag and drop"),Ok(false)=>(),Err(e)=>app.error(e)}}}
                     else if hdr.code == -108{let n=&*(b as *const ListNotify);app.sort_by(match n.sub{1=>Sort::Kind,2=>Sort::Size,3=>Sort::Modified,_=>Sort::Name});}
                 }}true}
-                WM_CONTEXTMENU if a as H==app.c.list=>{unsafe{let menu=CreatePopupMenu();if menu!=0{for (id,label) in [(OPEN,"Open"),(OPEN_WITH,"Open with..."),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(RENAME,"Rename (use name field)"),(DELETE,"Recycle"),(PROPS,"Properties"),(PATHCOPY,"Copy path")]{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}let mut p=Point{x:0,y:0};GetCursorPos(&mut p);let cmd=TrackPopupMenu(menu,0x100|2,p.x,p.y,0,h,ptr::null()) as u16;DestroyMenu(menu);if cmd!=0{if let Err(e)=app.command(cmd){app.error(e);}}}}true}
+                WM_CONTEXTMENU if a as H==app.c.list||app.other.as_ref().is_some_and(|o|o.list==a as H)=>{if a as H!=app.c.list{app.activate_other();}unsafe{let menu=CreatePopupMenu();if menu!=0{for (id,label) in [(OPEN,"Open"),(OPEN_WITH,"Open with..."),(COPY,"Copy"),(CUT,"Cut"),(PASTE,"Paste"),(RENAME,"Rename (use name field)"),(DELETE,"Recycle"),(PROPS,"Properties"),(PATHCOPY,"Copy path")]{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}let mut p=Point{x:0,y:0};GetCursorPos(&mut p);let cmd=TrackPopupMenu(menu,0x100|2,p.x,p.y,0,h,ptr::null()) as u16;DestroyMenu(menu);if cmd!=0{if let Err(e)=app.command(cmd){app.error(e);}}}}true}
                 WM_DROPFILES=>{let r=core::platform::drop_paths(a as H);unsafe{DragFinish(a as H);}if let Err(e)=r.and_then(|p|app.dropped(p)){app.error(e);}true}
                 WM_CLOSE=>{if app.cancel.is_some(){app.status("Task running. Wait or cancel before closing.");return true;}if app.persist_session{app.capture();if let Some(p)=&app.session_path{if let Err(e)=app.tabs.save(p){if msg(h,"Session save failed",&format!("{e}\nClose without saving?"),0x34)!=6{return true;}}}}unsafe{DestroyWindow(h);}true}
                 _=>false
@@ -334,14 +416,42 @@ mod win{
         if handled{0}else{unsafe{DefWindowProcW(h,m,a,b)}}
     }
     fn self_test(hwnd:H,root:&Path)->bool{
-        let deadline=Instant::now()+Duration::from_secs(20);
-        let pump=||{APP.with(|a|if let Some(a)=a.borrow_mut().as_mut(){a.poll();});std::thread::sleep(Duration::from_millis(15));};
-        while Instant::now()<deadline&&!APP.with(|a|a.borrow().as_ref().is_some_and(|x|x.loaded)){pump();}
-        if !APP.with(|a|a.borrow().as_ref().is_some_and(|x|x.loaded&&unsafe{IsWindow(x.c.list)}!=0)){return false;}
-        let initiated=APP.with(|a|{let mut a=a.borrow_mut();let x=a.as_mut().unwrap();set(x.c.name,OsStr::new("gui-smoke.txt"));x.command(NEWFILE).is_ok()});
-        if !initiated{return false;}
-        while Instant::now()<deadline{pump();if APP.with(|a|a.borrow().as_ref().is_some_and(|x|x.cancel.is_none()&&x.loaded&&x.entries.iter().any(|e|e.name=="gui-smoke.txt"))){unsafe{DestroyWindow(hwnd);}return root.join("gui-smoke.txt").is_file();}}
-        false
+        let deadline=Instant::now()+Duration::from_secs(35);
+        let trace=|s:&str|{use std::io::Write;if let Ok(mut f)=std::fs::OpenOptions::new().append(true).create(true).open(root.join("gui-diagnostic.txt")){let _=writeln!(f,"{s}");}};
+        let wait=|predicate:&dyn Fn(&App)->bool|->bool{
+            while Instant::now()<deadline{
+                APP.with(|a|{if let Some(a)=a.borrow_mut().as_mut(){a.poll();}});
+                if APP.with(|a|a.borrow().as_ref().is_some_and(predicate)){return true;}
+                std::thread::sleep(Duration::from_millis(10));
+            }false
+        };
+        let command=|id:u16,name:Option<&str>|->bool{
+            APP.with(|a|{let mut a=a.borrow_mut();let x=a.as_mut().unwrap();if let Some(name)=name{set(x.c.name,OsStr::new(name));}
+                match x.command(id){Ok(())=>true,Err(e)=>{trace(&format!("command {id}: {e}"));false}}})
+        };
+        let ready=|a:&App|a.loaded&&!a.loading&&a.cancel.is_none();
+        let select=|name:&str|->bool{APP.with(|a|{let a=a.borrow();let a=a.as_ref().unwrap();
+            let i=DISPLAY.with(|d|{let d=d.borrow();let d=d.get(&a.c.list)?;d.indices.iter().position(|&i|d.entries[i].name==name)});
+            if let Some(i)=i{set_selected(a.c.list,-1,0);set_selected(a.c.list,i as i32,LV_SELECTED|LV_FOCUSED);true}else{false}
+        })};
+        let goto=|path:&Path|->bool{APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();set(a.c.address,path.as_os_str());a.command(GO).is_ok()})};
+        let ready_path=|p:&Path|wait(&|a|ready(a)&&core::platform::shell_path(a.tabs.current().nav.current())==p);
+        if !wait(&ready)||!APP.with(|a|a.borrow().as_ref().is_some_and(|x|unsafe{IsWindow(x.c.list)}!=0)){trace("initial browse failed");return false;}
+        if !command(NEWFILE,Some("gui-smoke.txt"))||!wait(&ready)||!root.join("gui-smoke.txt").is_file(){trace("create file failed");return false;}
+        if !command(NEWDIR,Some("destination"))||!wait(&ready)||!root.join("destination").is_dir(){trace("create folder failed");return false;}
+        if !select("gui-smoke.txt")||!command(COPY,None){trace("native selection/copy failed");return false;}
+        if !goto(&root.join("destination"))||!ready_path(&root.join("destination"))||!command(PASTE,None)||!wait(&ready)||!root.join("destination/gui-smoke.txt").exists(){trace("system clipboard paste failed");return false;}
+        if !select("gui-smoke.txt")||!command(RENAME,Some("renamed.txt"))||!wait(&ready)||!root.join("destination/renamed.txt").exists(){trace("rename failed");return false;}
+        if !command(BACK,None)||!ready_path(root)||!command(FORWARD,None)||!ready_path(&root.join("destination")){trace("navigation history failed");return false;}
+        if !command(NEWTAB,None)||!wait(&ready)||!APP.with(|a|a.borrow().as_ref().unwrap().tabs.tabs.len()==2){trace("new tab failed");return false;}
+        if !command(CLOSETAB,None)||!wait(&ready)||!command(RESTORETAB,None)||!wait(&ready){trace("tab restore failed");return false;}
+        if !command(SPLIT,None)||!wait(&|a|ready(a)&&a.other.as_ref().is_some_and(|o|o.loaded)){trace("split initialization failed");return false;}
+        APP.with(|a|a.borrow_mut().as_mut().unwrap().activate_other());
+        if !goto(root)||!ready_path(root){trace("independent pane navigation failed");return false;}
+        APP.with(|a|a.borrow_mut().as_mut().unwrap().activate_other());
+        if !wait(&ready)||!select("renamed.txt")||!command(TO_OTHER_COPY,None)||!wait(&ready)||!root.join("renamed.txt").exists(){trace("copy between independent panes failed");return false;}
+        trace("verified native window, asynchronous create/rename, CF_HDROP clipboard paste, history, tabs, independent split panes and cross-pane copy");
+        unsafe{DestroyWindow(hwnd);}true
     }
     pub fn run()->i32{
         let mut args=std::env::args_os().skip(1);let first=args.next();let test=first.as_deref()==Some(OsStr::new("--self-test"));
