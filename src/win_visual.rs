@@ -18,11 +18,14 @@ type H=isize;
     fn CreateSolidBrush(color:u32)->H;fn CreatePen(style:i32,width:i32,color:u32)->H;fn DeleteObject(h:H)->i32;
     fn SelectObject(dc:H,obj:H)->H;fn RoundRect(dc:H,l:i32,t:i32,r:i32,b:i32,ew:i32,eh:i32)->i32;
     fn SetTextColor(dc:H,color:u32)->u32;fn SetBkMode(dc:H,mode:i32)->i32;fn GetStockObject(n:i32)->H;
+    fn GetObjectW(h:H,n:i32,data:*mut c_void)->i32;
 }
 #[link(name="shell32")]extern "system"{fn SHGetFileInfoW(path:*const u16,attrs:u32,info:*mut FileInfo,size:u32,flags:u32)->usize;}
 #[link(name="comctl32")]extern "system"{
     fn ImageList_Create(cx:i32,cy:i32,flags:u32,initial:i32,grow:i32)->H;
     fn ImageList_ReplaceIcon(h:H,i:i32,icon:H)->i32;
+    fn ImageList_Add(h:H,bitmap:H,mask:H)->i32;
+    fn ImageList_Replace(h:H,i:i32,bitmap:H,mask:H)->i32;
     fn ImageList_Draw(h:H,i:i32,dc:H,x:i32,y:i32,style:u32)->i32;
 }
 #[link(name="uxtheme")]extern "system"{fn SetWindowTheme(h:H,app:*const u16,id:*const u16)->i32;}
@@ -33,13 +36,25 @@ thread_local!{
     static SMALL:H=unsafe{ImageList_Create(24,28,0x21,16,16)};
     static LARGE:H=unsafe{ImageList_Create(64,64,0x21,16,16)};
     static ICONS:RefCell<HashMap<(String,bool),i32>>=RefCell::new(HashMap::new());
+    static THUMBS:RefCell<(HashMap<std::path::PathBuf,i32>,std::collections::VecDeque<std::path::PathBuf>)>=RefCell::new((HashMap::new(),std::collections::VecDeque::new()));
 }
 pub fn font()->H{FONT.with(|h|*h)}
 pub fn high_contrast()->bool{unsafe{let mut h=HighContrast{size:std::mem::size_of::<HighContrast>() as u32,flags:0,scheme:ptr::null_mut()};SystemParametersInfoW(0x42,h.size,(&mut h as *mut HighContrast).cast(),0)!=0&&h.flags&1!=0}}
 pub fn apply_list(list:H){
     unsafe{SendMessageW(list,0x1003,1,SMALL.with(|h|*h));SendMessageW(list,0x1003,0,LARGE.with(|h|*h));SetWindowTheme(list,w("Explorer").as_ptr(),ptr::null());}
 }
+pub fn has_thumbnail(path:&std::path::Path)->bool{THUMBS.with(|c|c.borrow().0.contains_key(path))}
+pub fn install_thumbnail(path:std::path::PathBuf,bitmap:H)->bool{
+    #[repr(C)]struct BitmapInfo{kind:i32,width:i32,height:i32,width_bytes:i32,planes:u16,bits:u16,data:*mut c_void}
+    let mut info:BitmapInfo=unsafe{std::mem::zeroed()};
+    if unsafe{GetObjectW(bitmap,std::mem::size_of::<BitmapInfo>() as i32,(&mut info as *mut BitmapInfo).cast())}==0||info.width!=64||info.height!=64{return false;}
+    THUMBS.with(|c|{let mut c=c.borrow_mut();if c.0.contains_key(&path){return true;}let h=LARGE.with(|h|*h);
+        let index=if c.1.len()>=96{let old=c.1.pop_front().unwrap();let index=c.0.remove(&old).unwrap_or(-1);if index>=0&&unsafe{ImageList_Replace(h,index,bitmap,0)}!=0{index}else{return false;}}
+        else{unsafe{ImageList_Add(h,bitmap,0)}};
+        if index<0{return false;}c.0.insert(path.clone(),index);c.1.push_back(path);true})
+}
 pub fn icon(entry:&Entry,large:bool)->i32{
+    if large{if let Some(i)=THUMBS.with(|c|c.borrow().0.get(&entry.path).copied()){return i;}}
     let (key,attrs)=if entry.kind==Kind::Directory{("folder".to_string(),0x10)}else{(format!(".{}",entry.path.extension().and_then(OsStr::to_str).unwrap_or("file").to_ascii_lowercase()),0x80)};
     ICONS.with(|c|{
         let mut c=c.borrow_mut();if let Some(i)=c.get(&(key.clone(),large)){return *i;}

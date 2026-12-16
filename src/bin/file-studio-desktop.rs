@@ -6,6 +6,8 @@ fn main(){eprintln!("The native validation desktop is Windows-only.");}
 #[cfg(windows)]
 #[path="../win_visual.rs"] mod win_visual;
 #[cfg(windows)]
+#[path="../win_preview.rs"] mod win_preview;
+#[cfg(windows)]
 fn main(){std::process::exit(win::run());}
 #[cfg(windows)]
 mod win{
@@ -25,7 +27,7 @@ mod win{
     const DELETE:u16=126;const PERMANENT:u16=127;const OPEN:u16=128;const PROPS:u16=129;const PATHCOPY:u16=130;
     const GROUP:u16=131;const UNDO:u16=132;const HISTORY:u16=133;const HIDDEN:u16=134;const RESTORESEL:u16=135;
     const SORT:u16=136;const VIEW:u16=137;const CANCEL:u16=138;const NEW_WINDOW:u16=139;
-    const HOME:u16=163;const PIN_PLACE:u16=164;const UNPIN_PLACE:u16=165;const RECENT_TOGGLE:u16=166;const RECENT_CLEAR:u16=167;const START_HOME:u16=168;const START_CURRENT:u16=169;const START_LAST:u16=170;const SHAPE_EXPLORER:u16=171;const SHAPE_FINDER:u16=172;const SHAPE_STUDIO:u16=173;const PATH_MENU:u16=174;const SELECT_PATTERN:u16=175;const PATH_NAME:u16=176;const PATH_REL:u16=177;const VIEW_DETAILS:u16=178;const VIEW_LIST:u16=179;const VIEW_GRID:u16=180;const MORE:u16=158;const CONFIRM_NAME:u16=159;const CANCEL_NAME:u16=160;const PICK_OK:u16=161;const PICK_CANCEL:u16=162;const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
+    const VIEW_COLUMNS:u16=181;const VIEW_GALLERY:u16=182;const QUICK_LOOK:u16=183;const MILLER1:u16=184;const MILLER2:u16=185;const HOME:u16=163;const PIN_PLACE:u16=164;const UNPIN_PLACE:u16=165;const RECENT_TOGGLE:u16=166;const RECENT_CLEAR:u16=167;const START_HOME:u16=168;const START_CURRENT:u16=169;const START_LAST:u16=170;const SHAPE_EXPLORER:u16=171;const SHAPE_FINDER:u16=172;const SHAPE_STUDIO:u16=173;const PATH_MENU:u16=174;const SELECT_PATTERN:u16=175;const PATH_NAME:u16=176;const PATH_REL:u16=177;const VIEW_DETAILS:u16=178;const VIEW_LIST:u16=179;const VIEW_GRID:u16=180;const MORE:u16=158;const CONFIRM_NAME:u16=159;const CANCEL_NAME:u16=160;const PICK_OK:u16=161;const PICK_CANCEL:u16=162;const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
     #[repr(C)]struct Point{x:i32,y:i32}
     #[repr(C)]struct Rect{left:i32,top:i32,right:i32,bottom:i32}
     #[repr(C)]struct Msg{hwnd:H,message:u32,wparam:W,lparam:L,time:u32,pt:Point,private:u32}
@@ -138,7 +140,7 @@ mod win{
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,
     }
     impl App{
         fn new(hwnd:H,start:&Path,self_test:bool,picker:Option<Picker>,explicit_start:bool)->io::Result<Self>{
@@ -156,6 +158,14 @@ mod win{
             let list=child(hwnd,LIST,"SysListView32","",1|8|0x40|0x1000|0x00200000,0)?;
             let status=child(hwnd,0,"STATIC","Starting...",0,0)?;
             let spare_list=child(hwnd,LIST2,"SysListView32","",1|8|0x40|0x1000|0x00200000,0)?;
+            let miller_controls=[child(hwnd,MILLER1,"SysListView32","",3|8|0x40|0x1000|0x00200000,0)?,child(hwnd,MILLER2,"SysListView32","",3|8|0x40|0x1000|0x00200000,0)?];
+            let miller_labels=[child(hwnd,0,"STATIC","",0,0)?,child(hwnd,0,"STATIC","",0,0)?];
+            for h in miller_controls{super::win_visual::apply_list(h);send(h,LVM+54,0,0x20|0x10000|0x4000);column(h,0,"Name",210);unsafe{ShowWindow(h,0);}}
+            for h in miller_labels{unsafe{ShowWindow(h,0);}}
+            let preview_image=child(hwnd,0,"STATIC","",0x0e|0x200,0)?;
+            let preview_label=child(hwnd,0,"STATIC","",0,0)?;
+            let preview_text=child(hwnd,0,"EDIT","",0x0004|0x0800|0x0040|0x00200000,0)?;
+            for h in [preview_image,preview_label,preview_text]{unsafe{ShowWindow(h,0);}}
             let label_a=child(hwnd,0,"STATIC","",0,0)?;
             let label_b=child(hwnd,0,"STATIC","",0,0)?;
             unsafe{ShowWindow(spare_list,0);ShowWindow(label_a,0);ShowWindow(label_b,0);}
@@ -173,7 +183,7 @@ mod win{
             let prefs=prefs_path.as_ref().and_then(|p|Preferences::load(p).ok()).unwrap_or_default();
             let persist_session=session_path.as_ref().is_some_and(|p|p.is_file());
             let tabs=if persist_session&&prefs.startup==Startup::LastSession&&!explicit_start{session_path.as_ref().and_then(|p|Tabs::load(p).ok()).unwrap_or(Tabs::new(start)?)}else{Tabs::new(start)?};
-            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,picker,picker_exit:1,pending_name:None,prefs,prefs_path,home:false,explicit_start};
+            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker:Worker::new(),seq:0,loaded:false,loading:false,history:History::default(),cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,picker,picker_exit:1,pending_name:None,prefs,prefs_path,home:false,explicit_start,miller:Vec::new(),miller_controls,miller_labels,preview_image,preview_label,preview_text,preview_bitmap:None,preview_path:None,preview_worker:None,preview_gen:0,thumbnail_worker:None,thumbnail_gen:0,thumb_path:None,quick_look:false};
             if let Some(p)=&app.picker{
                 set(app.button(PICK_OK),OsStr::new(p.label()));
                 if p.mode==PickerMode::Save{set(app.c.name,&p.default_name);}
@@ -258,6 +268,9 @@ mod win{
             place(self.c.locations,pad,top,left-10,available);
             let x=left+pad;let w=width-x-pad;
             place(self.c.status,pad,height-27,width-2*pad,23);
+            let current_view=self.tabs.current().state.view;
+            for h in self.miller_controls.into_iter().chain(self.miller_labels){unsafe{ShowWindow(h,0);}}
+            for h in [self.preview_image,self.preview_label,self.preview_text]{unsafe{ShowWindow(h,0);}}
             if let Some(o)=&self.other{
                 unsafe{ShowWindow(self.label_a,5);ShowWindow(self.label_b,5);ShowWindow(o.list,5);}
                 let (first,second)=if self.active_first{(self.c.list,o.list)}else{(o.list,self.c.list)};
@@ -273,7 +286,27 @@ mod win{
                 self.pane_labels();
             }else{
                 unsafe{ShowWindow(self.label_a,0);ShowWindow(self.label_b,0);ShowWindow(self.spare_list,0);}
-                place(self.c.list,x,top,w,available);send(self.c.list,LVM+30,0,(w-340).max(160) as L);
+                if current_view==View::Columns&&!self.home&&!picking{
+                    let n=self.miller.len().min(if w<500{1}else{2});let cw=(w/(n as i32+1)).min(240);
+                    let mut offset=x;
+                    for (i,column) in self.miller.iter().skip(self.miller.len()-n).enumerate(){
+                        let label=self.miller_labels[i];let title=core::navigation::path_name(column.tabs.current().nav.current()).to_string_lossy();
+                        set(label,OsStr::new(&format!("{}{}",title,if column.loading{" …"}else{""})));
+                        place(label,offset+6,top,cw-8,24);place(column.list,offset,top+27,cw-8,available-27);
+                        send(column.list,LVM+30,0,(cw-12) as L);unsafe{ShowWindow(label,5);ShowWindow(column.list,5);}offset+=cw;
+                    }
+                    place(self.c.list,offset,top+27,(x+w-offset).max(130),available-27);
+                    send(self.c.list,LVM+30,0,(x+w-offset-10).max(100) as L);
+                }else if (current_view==View::Gallery||self.quick_look)&&!self.home&&!picking{
+                    let preview_width=if current_view==View::Gallery{(w*57/100).max(230)}else{(w/2).max(210)};
+                    let list_width=(w-preview_width-10).max(140);
+                    place(self.c.list,x,top,list_width,available);send(self.c.list,LVM+30,0,(list_width-24).max(120) as L);
+                    let px=x+list_width+10;
+                    place(self.preview_label,px+8,top+4,preview_width-16,45);
+                    place(self.preview_image,px+8,top+56,preview_width-16,(available*65/100).max(60));
+                    place(self.preview_text,px+8,top+56,preview_width-16,available-64);
+                    unsafe{ShowWindow(self.preview_label,5);ShowWindow(self.preview_image,self.preview_bitmap.is_some() as i32*5);ShowWindow(self.preview_text,self.preview_bitmap.is_none() as i32*5);}
+                }else{place(self.c.list,x,top,w,available);send(self.c.list,LVM+30,0,(w-340).max(160) as L);}
             }
 
             if self.other.is_some()&&!picking{
@@ -315,11 +348,63 @@ mod win{
         fn render(&mut self){
             if !self.loaded{return;}
             let view=self.tabs.current().state.view;
-            send(self.c.list,LVM+142,match view{View::Grid=>0,View::List=>3,_=>1},0);
-            if view==View::Grid{send(self.c.list,LVM+53,0,((108u32<<16)|124) as L);}
+            send(self.c.list,LVM+142,match view{View::Grid|View::Gallery=>0,View::List|View::Columns=>3,_=>1},0);
+            if matches!(view,View::Grid|View::Gallery){send(self.c.list,LVM+53,0,((112u32<<16)|130) as L);}
             let entries=if let Some(p)=&self.picker{Rc::new(self.entries.iter().filter(|e|e.kind==Kind::Directory||((p.mode!=PickerMode::Folder)&&p.matches(&e.path))).cloned().collect())}else{self.entries.clone()};
             let count=render_list(self.c.list,&entries,self.tabs.current());
             self.status(&format!("{}{} visible / {} items",if self.home{"Home • "}else{""},count,self.entries.len()));self.pane_labels();
+            self.sync_miller();self.schedule_thumbnails();self.layout();
+        }
+        fn sync_miller(&mut self){
+            if self.tabs.current().state.view!=View::Columns||self.other.is_some()||self.home||self.picker.is_some(){
+                for c in self.miller.drain(..){clear_list(c.list);}return;
+            }
+            let current=self.tabs.current().nav.current().to_owned();
+            let mut wanted=current.ancestors().skip(1).take(2).map(Path::to_owned).collect::<Vec<_>>();wanted.reverse();
+            let mut old=std::mem::take(&mut self.miller);let mut next=Vec::new();
+            for (i,path) in wanted.iter().enumerate(){
+                let selected=wanted.get(i+1).unwrap_or(&current).clone();
+                if let Some(index)=old.iter().position(|c|c.tabs.current().nav.current()==path){
+                    let mut c=old.remove(index);c.tabs.current_mut().selection.set(vec![selected]);if c.loaded{render_list(c.list,&c.entries,c.tabs.current());}next.push(c);
+                }else{
+                    let Some(handle)=self.miller_controls.iter().copied().find(|h|!next.iter().any(|c:&OtherPane|c.list==*h)&&!old.iter().any(|c|c.list==*h&&wanted.contains(&c.tabs.current().nav.current().to_owned())))else{continue;};
+                    if let Some(j)=old.iter().position(|c|c.list==handle){let c=old.remove(j);clear_list(c.list);}
+                    if let Ok(mut tabs)=Tabs::new(path){tabs.current_mut().state.view=View::List;tabs.current_mut().selection.set(vec![selected]);let mut c=OtherPane{list:handle,tabs,entries:Rc::new(Vec::new()),browser:Browser::new(),seq:0,loaded:false,loading:false,error:None};c.refresh();next.push(c);}
+                }
+            }
+            for c in old{clear_list(c.list);}self.miller=next;
+        }
+        fn schedule_thumbnails(&mut self){
+            let view=self.tabs.current().state.view;
+            if !matches!(view,View::Grid|View::Gallery)||self.home||self.picker.is_some(){self.thumbnail_worker=None;self.thumb_path=None;return;}
+            let path=self.tabs.current().nav.current().to_owned();
+            if self.thumb_path.as_ref()==Some(&path){return;}
+            self.thumb_path=Some(path);
+            let requests=visible_entries(self.c.list).into_iter().filter(|e|e.kind==Kind::File&&super::win_preview::local_image(&e.path)&&!super::win_visual::has_thumbnail(&e.path)).take(48).map(|e|super::win_preview::Request{path:e.path,thumbnail:true,width:64,height:64}).collect::<Vec<_>>();
+            if requests.is_empty(){return;}
+            let worker=self.thumbnail_worker.get_or_insert_with(super::win_preview::Worker::new);self.thumbnail_gen=worker.request(requests);
+        }
+        fn preview_tick(&mut self){
+            let enabled=self.other.is_none()&&!self.home&&self.picker.is_none()&&(self.quick_look||self.tabs.current().state.view==View::Gallery);
+            if !enabled{if self.preview_path.is_some(){self.preview_path=None;send(self.preview_image,0x172,0,0);self.preview_bitmap=None;self.preview_worker=None;}return;}
+            let selected=if send(self.c.list,LVM+50,0,0)==1{selected_indices(self.c.list).first().and_then(|i|row_at(self.c.list,*i))}else{None};
+            let next=selected.as_ref().map(|e|e.path.clone());
+            if self.preview_path!=next{
+                self.preview_path=next;send(self.preview_image,0x172,0,0);self.preview_bitmap=None;self.preview_worker=None;
+                if let Some(e)=selected{
+                    let caption=format!("{}\n{:?} • {}",e.name.to_string_lossy(),e.kind,format_size(e.size));set(self.preview_label,OsStr::new(&caption));
+                    if e.kind==Kind::File&&super::win_preview::local_image(&e.path){
+                        set(self.preview_text,OsStr::new("Loading image…"));
+                        let worker=super::win_preview::Worker::new();self.preview_gen=worker.request(vec![super::win_preview::Request{path:e.path,thumbnail:false,width:440,height:330}]);self.preview_worker=Some(worker);
+                    }else{
+                        let summary=format!("{}\r\n\r\n{}",e.path.display(),if e.kind==Kind::File{super::win_preview::text_preview(&e.path).unwrap_or_else(||"No basic preview available for this file type.".into())}else{"Folder".into()});
+                        set(self.preview_text,OsStr::new(&summary));
+                    }
+                }else{set(self.preview_label,OsStr::new("Preview"));set(self.preview_text,OsStr::new("Select a file to preview."));}
+                self.layout();
+            }
+            let result=self.preview_worker.as_ref().and_then(|w|w.rx.try_recv().ok());
+            if let Some(r)=result{if r.generation==self.preview_gen&&self.preview_path.as_ref()==Some(&r.request.path){match r.bitmap{Ok(bitmap)=>{send(self.preview_image,0x172,0,bitmap.0);self.preview_bitmap=Some(bitmap);},Err(e)=>set(self.preview_text,OsStr::new(&e.to_string()))}self.layout();}}
         }
         fn pane_labels(&self){
             if let Some(o)=&self.other{
@@ -329,7 +414,8 @@ mod win{
             }
         }
         fn split(&mut self)->io::Result<()>{
-            if let Some(o)=self.other.take(){self.spare_list=o.list;clear_list(o.list);unsafe{ShowWindow(o.list,0);}self.active_first=true;self.layout();return Ok(());}
+            self.quick_look=false;for c in self.miller.drain(..){clear_list(c.list);}
+            if let Some(o)=self.other.take(){self.spare_list=o.list;clear_list(o.list);unsafe{ShowWindow(o.list,0);}self.active_first=true;self.sync_miller();self.layout();return Ok(());}
             self.capture();
             let mut o=OtherPane{list:self.spare_list,tabs:Tabs::new(self.tabs.current().nav.current())?,entries:Rc::new(Vec::new()),browser:Browser::new(),seq:0,loaded:false,loading:false,error:None};
             o.refresh();self.other=Some(o);self.active_first=true;self.layout();Ok(())
@@ -373,7 +459,7 @@ mod win{
                 }
                 SHAPE_EXPLORER|SHAPE_FINDER|SHAPE_STUDIO=>{
                     self.capture();self.prefs.shape=match id{SHAPE_FINDER=>Shape::Finder,SHAPE_STUDIO=>Shape::Studio,_=>Shape::Explorer};
-                    self.save_preferences()?;self.layout();self.render();self.status("Browser shape changed");
+                    if self.prefs.shape==Shape::Finder{self.tabs.current_mut().state.view=View::Columns;}else if self.prefs.shape==Shape::Explorer{self.tabs.current_mut().state.view=View::Details;}self.save_preferences()?;self.layout();self.render();self.status("Browser shape changed");
                 }
                 PATH_MENU=>{
                     let paths=core::navigation::crumbs(self.tabs.current().nav.current());
@@ -394,9 +480,13 @@ mod win{
                     let mut out=OsString::new();for (i,p) in paths.iter().enumerate(){if i!=0{out.push("\r\n");}if id==PATH_NAME{out.push(core::navigation::path_name(p));}else{out.push(core::navigation::relative_name(self.tabs.current().nav.current(),p)?);}}
                     core::platform::write_text(self.hwnd,&out)?;
                 }
-                VIEW_DETAILS|VIEW_LIST|VIEW_GRID=>{
-                    self.capture();self.tabs.current_mut().state.view=match id{VIEW_GRID=>View::Grid,VIEW_LIST=>View::List,_=>View::Details};self.render();
+                VIEW_DETAILS|VIEW_LIST|VIEW_GRID|VIEW_COLUMNS|VIEW_GALLERY=>{
+                    self.capture();self.quick_look=false;
+                    if matches!(id,VIEW_COLUMNS|VIEW_GALLERY)&&self.other.is_some(){self.split()?;}
+                    self.tabs.current_mut().state.view=match id{VIEW_GRID=>View::Grid,VIEW_LIST=>View::List,VIEW_COLUMNS=>View::Columns,VIEW_GALLERY=>View::Gallery,_=>View::Details};
+                    self.thumb_path=None;self.render();
                 }
+                QUICK_LOOK=>{if self.other.is_some(){return Err(io::Error::other("Close split view for Quick Look"));}self.quick_look=!self.quick_look;self.preview_path=None;self.layout();self.preview_tick();}
                 CONFIRM_NAME=>{if let Some(action)=self.pending_name.take(){if text(self.c.name).is_empty(){self.pending_name=Some(action);return Err(io::Error::other("Name cannot be empty"));}let result=self.command(action);if result.is_err(){self.pending_name=Some(action);self.layout();return result;}set(self.c.name,OsStr::new(""));self.layout();}}
                 CANCEL_NAME=>{self.pending_name=None;set(self.c.name,OsStr::new(""));self.layout();}
                 PICK_OK=>self.pick()?,
@@ -456,7 +546,7 @@ mod win{
                 SORT=>{let s=self.tabs.current().state.sort;self.sort_by(match s{Sort::Name=>Sort::Size,Sort::Size=>Sort::Modified,Sort::Modified=>Sort::Kind,Sort::Kind=>Sort::Name});}
                 VIEW=>{
                     let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
-                    for (id,label) in [(VIEW_DETAILS,"Details"),(VIEW_LIST,"Compact list"),(VIEW_GRID,"Icon grid"),(HIDDEN,"Show / hide hidden items"),(SORT,"Sort by next column")]{
+                    for (id,label) in [(VIEW_DETAILS,"Details"),(VIEW_LIST,"Compact list"),(VIEW_GRID,"Icon grid"),(VIEW_COLUMNS,"Miller columns"),(VIEW_GALLERY,"Gallery"),(QUICK_LOOK,"Quick Look / preview"),(HIDDEN,"Show / hide hidden items"),(SORT,"Sort by next column")]{
                         unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
                     }
                     let mut p=Point{x:0,y:0};unsafe{GetCursorPos(&mut p);}
@@ -508,6 +598,9 @@ mod win{
                 Err(e)=>{set(self.c.address,core::platform::shell_path(self.tabs.current().nav.current()).as_os_str());self.error(e);}
             }}
             let other_changed=self.other.as_mut().is_some_and(|o|o.poll());if other_changed{self.pane_labels();}
+            let mut columns_changed=false;for c in &mut self.miller{columns_changed|=c.poll();}if columns_changed{self.layout();}
+            let mut images_changed=false;if let Some(worker)=&self.thumbnail_worker{while let Ok(r)=worker.rx.try_recv(){if r.generation==self.thumbnail_gen{if let Ok(bitmap)=r.bitmap{images_changed|=super::win_visual::install_thumbnail(r.request.path,bitmap.0);}}}}if images_changed{unsafe{InvalidateRect(self.c.list,ptr::null(),1);}}
+            self.preview_tick();
             if self.filter_pending&&self.loaded{self.filter_pending=false;self.capture();self.tabs.current_mut().state.filter=text(self.c.filter).to_string_lossy().into_owned();self.render();}
             while let Ok(event)=self.worker.rx.try_recv(){match event{
                 TaskEvent::Progress(b,t)=>{self.status(&format!("Copying current file: {} / {}",format_size(Some(b)),format_size(Some(t))));}
@@ -546,14 +639,14 @@ mod win{
             else if alt()&&key==0x25{Some(BACK)}else if alt()&&key==0x27{Some(FORWARD)}else if alt()&&key==0x26{Some(UP)}
             else if list&&ctrl()&&key==b'A' as u32{set_selected(self.c.list,-1,LV_SELECTED);return true;}
             else if list&&ctrl()&&key==b'C' as u32{Some(COPY)}else if list&&ctrl()&&key==b'X' as u32{Some(CUT)}else if list&&ctrl()&&key==b'V' as u32{Some(PASTE)}
-            else if list&&ctrl()&&key==b'Z' as u32{Some(UNDO)}else if list&&ctrl()&&key==b'Y' as u32{Some(REDO)}else if list&&key==0x2e{Some(if shift(){PERMANENT}else{DELETE})}
+            else if list&&ctrl()&&key==b'Z' as u32{Some(UNDO)}else if list&&ctrl()&&key==b'Y' as u32{Some(REDO)}else if list&&key==0x20&&self.picker.is_none(){Some(QUICK_LOOK)}else if list&&self.tabs.current().state.view==View::Columns&&key==0x27{Some(OPEN)}else if list&&self.tabs.current().state.view==View::Columns&&key==0x25{Some(UP)}else if list&&key==0x2e{Some(if shift(){PERMANENT}else{DELETE})}
             else if list&&key==0x71{if let Err(e)=self.begin_name(RENAME){self.error(e);}return true;}
             else{None};
             if let Some(id)=id{if let Err(e)=self.command(id){self.error(e);}true}else{false}
         }
     }
     extern "system" fn wnd(h:H,m:u32,a:W,b:L)->L{
-        if m==WM_NOTIFY&&b!=0{unsafe{let hdr=&*(b as *const Header);if (hdr.id==LIST as W||hdr.id==LIST2 as W)&&hdr.code == -177{
+        if m==WM_NOTIFY&&b!=0{unsafe{let hdr=&*(b as *const Header);if matches!(hdr.id as u16,LIST|LIST2|MILLER1|MILLER2)&&hdr.code == -177{
             let disp=&mut *(b as *mut Disp);
             if disp.item.mask&2!=0{if let Some(e)=row_at(hdr.hwnd,disp.item.item){let large=send(hdr.hwnd,LVM+143,0,0)==0;disp.item.image=super::win_visual::icon(&e,large);}}
             if disp.item.mask&1!=0&&!disp.item.text.is_null()&&disp.item.text_max>0{
@@ -575,10 +668,15 @@ mod win{
                     else if (id==TAB&&code==1)||(id==LOC&&code==2)||(id>=101&&id!=TAB&&id!=LOC&&id!=ADDRESS&&id!=NAME&&id!=FILTER&&id!=LIST&&id!=LIST2&&code==0){if let Err(e)=app.command(id){app.error(e);}}
                     true
                 }
-                WM_NOTIFY if b!=0=>{unsafe{let hdr=&*(b as *const Header);if hdr.id==TAB as W&&hdr.code == -551{if let Err(e)=app.command(TAB){app.error(e);}}if hdr.id==LIST as W||hdr.id==LIST2 as W{
+                WM_NOTIFY if b!=0=>{unsafe{let hdr=&*(b as *const Header);if hdr.id==TAB as W&&hdr.code == -551{if let Err(e)=app.command(TAB){app.error(e);}}if matches!(hdr.id as u16,MILLER1|MILLER2){
+                    if matches!(hdr.code,-2|-3){let i=selected_indices(hdr.hwnd).first().copied();if let Some(e)=i.and_then(|i|row_at(hdr.hwnd,i)){app.browse(Nav::To(e.path));}}
+                    return true;
+                }
+                if hdr.id==LIST as W||hdr.id==LIST2 as W{
                     if app.other.as_ref().is_some_and(|o|o.list==hdr.hwnd)&&matches!(hdr.code,-7|-3|-108|-109){app.activate_other();}
                     if hdr.hwnd!=app.c.list{return true;}
-                    if hdr.code == -3{if let Err(e)=app.command(OPEN){app.error(e);}}
+                    if hdr.code == -2&&app.tabs.current().state.view==View::Columns&&app.other.is_none(){if let Ok(p)=app.one(){if core::properties(&p).is_ok_and(|e|e.kind==Kind::Directory){app.browse(Nav::To(p));}}}
+                    else if hdr.code == -3{if let Err(e)=app.command(OPEN){app.error(e);}}
                     else if hdr.code == -109{let paths=app.current_paths();if !paths.is_empty(){match core::platform::drag_copy(h,&paths){Ok(true)=>app.status("Copied files via Shell drag and drop"),Ok(false)=>(),Err(e)=>app.error(e)}}}
                     else if hdr.code == -101{if app.prefs.shape==Shape::Studio&&app.picker.is_none(){app.layout();}}
                     else if hdr.code == -108{let n=&*(b as *const ListNotify);app.sort_by(match n.sub{1=>Sort::Kind,2=>Sort::Size,3=>Sort::Modified,_=>Sort::Name});}
@@ -657,6 +755,24 @@ mod win{
             APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.activate_other();a.browse(Nav::To(root.join("Design")));});
             wait(&|a|a.loaded&&!a.loading)?;
             super::win_capture::capture(hwnd,&output.join("03-split.bmp"))?;
+            APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.split()?;a.browse(Nav::To(root.to_owned()));Ok::<(),io::Error>(())})?;
+            wait(&|a|a.loaded&&!a.loading)?;
+            APP.with(|a|a.borrow_mut().as_mut().unwrap().command(VIEW_GRID))?;
+            super::win_capture::capture(hwnd,&output.join("04-grid.bmp"))?;
+            APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.command(SHAPE_FINDER)?;a.browse(Nav::To(root.join("Design")));Ok::<(),io::Error>(())})?;
+            wait(&|a|a.loaded&&!a.loading&&a.miller.iter().all(|c|c.loaded))?;
+            super::win_capture::capture(hwnd,&output.join("05-finder.bmp"))?;
+            APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.browse(Nav::To(root.join("Photos")));Ok::<(),io::Error>(())})?;
+            wait(&|a|a.loaded&&!a.loading)?;
+            APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.command(VIEW_GALLERY)?;let idx=visible_entries(a.c.list).iter().position(|e|e.path.extension().is_some_and(|x|x=="png")).unwrap_or(0);set_selected(a.c.list,idx as i32,LV_SELECTED|LV_FOCUSED);a.preview_tick();Ok::<(),io::Error>(())})?;
+            wait(&|a|a.preview_bitmap.is_some())?;
+            super::win_capture::capture(hwnd,&output.join("06-gallery.bmp"))?;
+            APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.command(SHAPE_STUDIO)?;a.command(VIEW_DETAILS)?;a.browse(Nav::To(root.to_owned()));Ok::<(),io::Error>(())})?;
+            wait(&|a|a.loaded&&!a.loading)?;
+            APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();set_selected(a.c.list,0,LV_SELECTED|LV_FOCUSED);a.layout();});
+            super::win_capture::capture(hwnd,&output.join("07-studio.bmp"))?;
+            APP.with(|a|a.borrow_mut().as_mut().unwrap().show_home());
+            super::win_capture::capture(hwnd,&output.join("08-home.bmp"))?;
         }
         unsafe{DestroyWindow(hwnd);}Ok(())
     }
