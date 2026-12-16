@@ -224,3 +224,13 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     tabs.current_mut().change(|n|n.navigate(Path::new("../b"))).unwrap();assert_eq!(tabs.current().state.view,View::Grid);
     tabs.current_mut().change(|n|n.back()).unwrap();assert_eq!(tabs.current().state.view,View::Grid);
 }
+
+#[test] fn split_window_session_roundtrip(){
+    use file_studio::session::{Tabs,WindowSession,View};let t=Temp::new();
+    let mut first=Tabs::new(&t.0).unwrap();first.current_mut().state.view=View::Grid;
+    let mut other=Tabs::new(&t.0).unwrap();other.duplicate();other.current_mut().state.view=View::List;
+    let s=WindowSession{tabs:first,other:Some(other),active_first:false,stacked:true,ratio:65};
+    let p=t.p("layout.bin");s.save(&p).unwrap();let r=WindowSession::load(&p).unwrap();
+    assert_eq!(r.ratio,65);assert!(!r.active_first&&r.stacked);assert_eq!(r.tabs.current().state.view,View::Grid);assert_eq!(r.other.unwrap().tabs.len(),2);
+    assert!(WindowSession::decode(b"FSWIN\x01").is_err());
+}

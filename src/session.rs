@@ -32,7 +32,7 @@ impl Tab{
         self.selection=Selection::default();self.selection.set(self.state.selected.clone());Ok(())
     }
 }
-#[derive(Debug)]pub struct Tabs{pub tabs:Vec<Tab>,pub active:usize,closed:VecDeque<Tab>}
+#[derive(Debug,Clone)]pub struct Tabs{pub tabs:Vec<Tab>,pub active:usize,closed:VecDeque<Tab>}
 impl Tabs{
     pub fn new(path:&Path)->io::Result<Self>{Ok(Self{tabs:vec![Tab::new(path)?],active:0,closed:VecDeque::new()})}
     pub fn current(&self)->&Tab{&self.tabs[self.active]}
@@ -178,5 +178,33 @@ impl crate::navigation::Preferences {
     pub fn load(path:&Path)->io::Result<Self>{
         use std::io::Read;
         let mut data=Vec::new();std::fs::File::open(path)?.take((MAX_SESSION+1) as u64).read_to_end(&mut data)?;Self::decode(&data)
+    }
+}
+
+#[derive(Debug,Clone)]
+pub struct WindowSession{pub tabs:Tabs,pub other:Option<Tabs>,pub active_first:bool,pub stacked:bool,pub ratio:u8}
+impl WindowSession{
+    pub fn encode(&self)->io::Result<Vec<u8>>{
+        if !(25..=75).contains(&self.ratio){return Err(super::invalid("invalid split ratio"));}
+        let mut e=Encoder(b"FSWIN\x01".to_vec());e.flag(self.active_first);e.flag(self.stacked);e.0.push(self.ratio);e.flag(self.other.is_some());
+        let a=self.tabs.encode()?;e.u32(a.len())?;e.0.extend(a);
+        if let Some(other)=&self.other{let b=other.encode()?;e.u32(b.len())?;e.0.extend(b);}
+        if e.0.len()>MAX_SESSION{return Err(super::invalid("window session exceeds limit"));}Ok(e.0)
+    }
+    pub fn decode(data:&[u8])->io::Result<Self>{
+        if data.starts_with(b"FSTAB\x01"){return Ok(Self{tabs:Tabs::decode(data)?,other:None,active_first:true,stacked:false,ratio:50});}
+        if data.len()>MAX_SESSION||!data.starts_with(b"FSWIN\x01"){return Err(super::invalid("invalid window session"));}
+        let mut d=Decoder{data,at:6};let active_first=d.flag()?;let stacked=d.flag()?;let ratio=d.byte()?;let split=d.flag()?;
+        if !(25..=75).contains(&ratio){return Err(super::invalid("invalid split ratio"));}
+        let n=d.n(MAX_SESSION)?;let tabs=Tabs::decode(d.take(n)?)?;
+        let other=if split{let n=d.n(MAX_SESSION)?;Some(Tabs::decode(d.take(n)?)?)}else{None};
+        if d.at!=data.len(){return Err(super::invalid("unexpected window session data"));}Ok(Self{tabs,other,active_first,stacked,ratio})
+    }
+    pub fn load(path:&Path)->io::Result<Self>{
+        use std::io::Read;let mut b=Vec::new();std::fs::File::open(path)?.take((MAX_SESSION+1) as u64).read_to_end(&mut b)?;Self::decode(&b)
+    }
+    pub fn save(&self,path:&Path)->io::Result<()>{
+        use std::{fs,io::Write};let bytes=self.encode()?;let parent=super::parent_of(path)?;fs::create_dir_all(parent)?;
+        let stage=super::stage(parent)?;let tmp=stage.0.join("window.bin");let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;f.write_all(&bytes)?;f.sync_all()?;drop(f);fs::rename(tmp,path)
     }
 }
