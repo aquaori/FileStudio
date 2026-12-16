@@ -3,7 +3,8 @@ use std::{fs, path::{Path,PathBuf}, time::{SystemTime,UNIX_EPOCH}, ffi::OsStr};
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let p=std::env::temp_dir().join(format!("filestudio-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        static SEQ:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        let p=std::env::temp_dir().join(format!("filestudio-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),SEQ.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
         fs::create_dir(&p).unwrap(); Self(p)
     }
     fn p(&self,n:&str)->PathBuf { self.0.join(n) }

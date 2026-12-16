@@ -137,20 +137,38 @@ mod win {
         let f:extern "system" fn(Raw,*const PropertyKey,*mut u64)->i32=unsafe{std::mem::transmute(*item.v().add(19))};
         (f(item.0,&k,&mut v)>=0).then_some(v)
     }
+    fn recycle_original(id:&OsStr,deleted_from:&Path)->io::Result<PathBuf>{
+        // Read metadata only for the physical item exposed by the Shell namespace.
+        // Never move or remove $I/$R directly. Unknown formats are not restorable.
+        use std::io::Read;
+        let physical=PathBuf::from(id);
+        let file=physical.file_name().ok_or_else(||super::super::invalid("missing recycled item name"))?;
+        let units=file.encode_wide().collect::<Vec<_>>();
+        if units.len()<3||units[0]!=b'$' as u16||units[1]!=b'R' as u16{return Err(super::super::invalid("unrecognized recycled item identity"));}
+        let mut info=units;info[1]=b'I' as u16;
+        let metadata=physical.with_file_name(OsString::from_wide(&info));
+        let mut data=Vec::new();std::fs::File::open(metadata)?.take(131_073).read_to_end(&mut data)?;
+        if data.len()<24||data.len()>131_072{return Err(super::super::invalid("invalid recycle metadata size"));}
+        let version=u64::from_le_bytes(data[..8].try_into().unwrap());
+        let bytes=match version{
+            1=>&data[24..],
+            2 if data.len()>=28=>{let n=u32::from_le_bytes(data[24..28].try_into().unwrap()) as usize;let end=28usize.checked_add(n.checked_mul(2).ok_or_else(||super::super::invalid("invalid recycle path length"))?).ok_or_else(||super::super::invalid("invalid recycle path length"))?;data.get(28..end).ok_or_else(||super::super::invalid("truncated recycle path"))?},
+            _=>return Err(super::super::unsupported("unrecognized recycle metadata version")),
+        };
+        let path=PathBuf::from(OsString::from_wide(&bytes.chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).take_while(|x|*x!=0).collect::<Vec<_>>()));
+        if !path.is_absolute()||!path.parent().is_some_and(|parent|super::super::path_eq(&shell_path(parent),&shell_path(deleted_from))){return Err(super::super::invalid("recycle metadata and Shell origin disagree"));}
+        super::super::validate_name(path.file_name().ok_or_else(||super::super::invalid("missing original name"))?)?;Ok(path)
+    }
     fn recycle_item(item:&Obj)->io::Result<super::RecycleItem>{
         let id=display(item,0x80028000)?;
         let item2=query(item,&IID_ITEM2)?;
         let deleted_from=PathBuf::from(prop_string(&item2,"System.Recycle.DeletedFrom")?);
-        if !deleted_from.is_absolute(){return Err(super::super::invalid("recycle origin is not an absolute path"));}
-        let display_name=display(item,0)?;
-        let property_name=prop_string(&item2,"System.ItemNameDisplay").unwrap_or_else(|_|display_name.clone());
-        // The shell namespace exposes the original item name. Refuse path-like labels.
-        super::super::validate_name(&property_name)?;
+        let original=recycle_original(&id,&deleted_from)?;
         let mut attr=0u32;
         let f:extern "system" fn(Raw,u32,*mut u32)->i32=unsafe{std::mem::transmute(*item.v().add(6))};
         hr(f(item.0,0x20000000,&mut attr))?;
         let directory=attr&0x20000000!=0;
-        Ok(super::RecycleItem{id,original:deleted_from.join(property_name),directory,deleted:prop_time(&item2,"System.Recycle.DateDeleted"),size:if directory{None}else{prop_size(&item2)}})
+        Ok(super::RecycleItem{id,original,directory,deleted:prop_time(&item2,"System.Recycle.DateDeleted"),size:if directory{None}else{prop_size(&item2)}})
     }
     fn enumerate_recycle()->io::Result<Vec<(Obj,super::RecycleItem)>>{
         let mut raw=ptr::null_mut();
