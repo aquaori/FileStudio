@@ -4,6 +4,7 @@ pub mod session;
 pub mod platform;
 pub mod tasks;
 pub mod picker;
+pub mod navigation;
 use std::{ffi::{OsStr, OsString}, fs, io, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::SystemTime};
 
 fn invalid(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, msg) }

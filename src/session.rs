@@ -1,7 +1,7 @@
 //! UI-independent tabs, directory state and selection.
 use super::{Entry,Navigator,Sort};
 use std::{collections::{HashMap,HashSet,VecDeque},ffi::OsString,io,path::{Path,PathBuf}};
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum View{Details,List,Grid,Columns}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum View{Details,List,Grid,Columns,Gallery}
 #[derive(Debug,Clone)]pub struct DirectoryState{pub view:View,pub sort:Sort,pub descending:bool,pub show_hidden:bool,pub filter:String,pub scroll:usize,pub selected:HashSet<PathBuf>}
 impl Default for DirectoryState{fn default()->Self{Self{view:View::Details,sort:Sort::Name,descending:false,show_hidden:false,filter:String::new(),scroll:0,selected:HashSet::new()}}}
 #[derive(Debug,Clone,Default)]pub struct Selection{current:HashSet<PathBuf>,previous:HashSet<PathBuf>,anchor:Option<PathBuf>}
@@ -73,7 +73,7 @@ impl Encoder{
         let paths=paths.into_iter().take(max).collect::<Vec<_>>();self.u32(paths.len())?;for p in paths{self.path(p)?;}Ok(())
     }
     fn state(&mut self,s:&DirectoryState)->io::Result<()>{
-        self.0.push(match s.view{View::Details=>0,View::List=>1,View::Grid=>2,View::Columns=>3});
+        self.0.push(match s.view{View::Details=>0,View::List=>1,View::Grid=>2,View::Columns=>3,View::Gallery=>4});
         self.0.push(match s.sort{Sort::Name=>0,Sort::Size=>1,Sort::Modified=>2,Sort::Kind=>3});
         self.flag(s.descending);self.flag(s.show_hidden);self.os(std::ffi::OsStr::new(&s.filter))?;
         self.u32(s.scroll.min(u32::MAX as usize))?;self.paths(&s.selected,512)
@@ -101,7 +101,7 @@ impl<'a>Decoder<'a>{
     fn path(&mut self)->io::Result<PathBuf>{let p=PathBuf::from(self.os()?);if !p.is_absolute(){return Err(super::invalid("session path is not absolute"));}Ok(p)}
     fn paths(&mut self,max:usize)->io::Result<Vec<PathBuf>>{let n=self.n(max)?;(0..n).map(|_|self.path()).collect()}
     fn state(&mut self)->io::Result<DirectoryState>{
-        let view=match self.byte()?{0=>View::Details,1=>View::List,2=>View::Grid,3=>View::Columns,_=>return Err(super::invalid("unknown view"))};
+        let view=match self.byte()?{0=>View::Details,1=>View::List,2=>View::Grid,3=>View::Columns,4=>View::Gallery,_=>return Err(super::invalid("unknown view"))};
         let sort=match self.byte()?{0=>Sort::Name,1=>Sort::Size,2=>Sort::Modified,3=>Sort::Kind,_=>return Err(super::invalid("unknown sort"))};
         let descending=self.flag()?;let show_hidden=self.flag()?;let filter=self.os()?.into_string().map_err(|_|super::invalid("invalid filter"))?;
         let scroll=self.n(u32::MAX as usize)?;let selected=self.paths(512)?.into_iter().collect();
@@ -141,5 +141,41 @@ impl Tabs{
         let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;f.write_all(&data)?;f.sync_all()?;drop(f);
         // Only this app-owned settings file is replaceable, never a user file.
         fs::rename(&tmp,path)
+    }
+}
+
+impl crate::navigation::Preferences {
+    pub fn encode(&self)->io::Result<Vec<u8>>{
+        use crate::navigation::{Shape,Startup};
+        let mut e=Encoder(b"FSPREF\x01".to_vec());
+        e.0.push(match self.shape{Shape::Explorer=>0,Shape::Finder=>1,Shape::Studio=>2});
+        e.0.push(match self.startup{Startup::Home=>0,Startup::LastSession=>1,Startup::Folder=>2});
+        e.flag(self.startup_folder.is_some());if let Some(p)=&self.startup_folder{e.path(p)?;}
+        e.flag(self.remember_recent);e.flag(self.chinese);
+        e.paths(&self.favorites,128)?;
+        if self.remember_recent{e.paths(&self.recent,128)?;}else{e.u32(0)?;}
+        Ok(e.0)
+    }
+    pub fn decode(bytes:&[u8])->io::Result<Self>{
+        use crate::navigation::{Shape,Startup};
+        if bytes.len()>MAX_SESSION||!bytes.starts_with(b"FSPREF\x01"){return Err(super::invalid("invalid preferences"));}
+        let mut d=Decoder{data:bytes,at:7};
+        let shape=match d.byte()?{0=>Shape::Explorer,1=>Shape::Finder,2=>Shape::Studio,_=>return Err(super::invalid("unknown shape"))};
+        let startup=match d.byte()?{0=>Startup::Home,1=>Startup::LastSession,2=>Startup::Folder,_=>return Err(super::invalid("unknown startup"))};
+        let startup_folder=if d.flag()?{Some(d.path()?)}else{None};let remember_recent=d.flag()?;let chinese=d.flag()?;
+        let favorites=d.paths(128)?;let recent=d.paths(128)?;
+        if d.at!=bytes.len(){return Err(super::invalid("trailing preferences"));}
+        Ok(Self{shape,startup,startup_folder,remember_recent,chinese,favorites,recent:if remember_recent{recent}else{Vec::new()}})
+    }
+    pub fn save(&self,path:&Path)->io::Result<()>{
+        use std::{fs,io::Write};
+        let data=self.encode()?;let parent=super::parent_of(path)?;fs::create_dir_all(parent)?;
+        let stage=super::stage(parent)?;let tmp=stage.0.join("preferences.bin");
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;f.write_all(&data)?;f.sync_all()?;drop(f);
+        fs::rename(tmp,path)
+    }
+    pub fn load(path:&Path)->io::Result<Self>{
+        use std::io::Read;
+        let mut data=Vec::new();std::fs::File::open(path)?.take((MAX_SESSION+1) as u64).read_to_end(&mut data)?;Self::decode(&data)
     }
 }

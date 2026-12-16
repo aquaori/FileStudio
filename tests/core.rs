@@ -182,3 +182,16 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     open.mode=Mode::Folder;open.multiple=false;
     assert_eq!(open.choose(&t.0,&[],OsStr::new("")).unwrap().paths[0],t.0.canonicalize().unwrap());
 }
+
+#[test]fn preferences_privacy_and_selection_glob(){
+    use file_studio::navigation::*;
+    let t=Temp::new();create_directory(&t.p("folder")).unwrap();fs::write(t.p("资料.TXT"),b"data").unwrap();
+    let mut p=Preferences::default();assert!(p.pin(&t.p("folder")).unwrap());assert!(!p.pin(&t.p("folder")).unwrap());
+    p.visit(&t.p("资料.TXT").canonicalize().unwrap());assert!(p.recent.is_empty());
+    p.remember_recent=true;p.visit(&t.p("资料.TXT").canonicalize().unwrap());assert_eq!(p.recent.len(),1);
+    p.shape=Shape::Studio;p.startup=Startup::Folder;p.startup_folder=Some(t.0.canonicalize().unwrap());
+    let restored=Preferences::decode(&p.encode().unwrap()).unwrap();assert_eq!(restored.shape,Shape::Studio);assert_eq!(restored.recent.len(),1);
+    p.remember_recent=false;assert!(Preferences::decode(&p.encode().unwrap()).unwrap().recent.is_empty());
+    assert!(glob_match("资*.txt","资料.TXT"));assert!(glob_match("??.TXT","资料.txt"));assert!(!glob_match("*.png","资料.TXT"));
+    assert_eq!(matching_paths(&list(&t.0,Sort::Name,false,None).unwrap(),"*.txt").len(),1);
+}
