@@ -12,6 +12,9 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 file-studio = { path = "../.." }
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [profile.release]
 strip = true
 lto = "thin"

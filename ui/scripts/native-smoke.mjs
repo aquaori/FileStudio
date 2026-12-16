@@ -22,7 +22,7 @@ await writeFile(join(fixture, '01 设计资料', '参考.txt'), 'reference');
 const port = attach ? Number(process.argv[4]) : await new Promise((resolvePort, reject) => { const server = createServer(); server.on('error', reject); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolvePort(port)); }); });
 const exe = resolve('src-tauri/target/release/file-studio-ui.exe');
 const start = performance.now();
-const pid = attach ? Number(process.argv[5]) : Number(execFileSync('powershell.exe', ['-NoProfile', '-Command', '$p=Start-Process -FilePath $env:FILESTUDIO_TEST_EXE -ArgumentList ([char]34 + $env:FILESTUDIO_TEST_FIXTURE + [char]34) -PassThru; $p.Id'], { encoding:'utf8', env: { ...process.env, FILESTUDIO_TEST_EXE: exe, FILESTUDIO_TEST_FIXTURE: fixture, FILESTUDIO_UI_DATA_DIR: join(root, 'appdata'), WEBVIEW2_USER_DATA_FOLDER: join(root, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } }).trim());
+const pid = attach ? Number(process.argv[5]) : Number(execFileSync('powershell.exe', ['-NoProfile', '-Command', '$p=Start-Process -FilePath $env:FILESTUDIO_TEST_EXE -ArgumentList ([char]34 + $env:FILESTUDIO_TEST_FIXTURE + [char]34) -PassThru; $p.Id'], { encoding:'utf8', env: { ...process.env, FILESTUDIO_TEST_EXE: exe, FILESTUDIO_TEST_FIXTURE: fixture, FILESTUDIO_UI_DATA_DIR: join(root, 'appdata'), FILESTUDIO_UI_STARTUP_LOG: join(root,'startup.log'), WEBVIEW2_USER_DATA_FOLDER: join(root, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } }).trim());
 assert.ok(Number.isInteger(pid) && pid > 0);
 let browser;
 const report = { pid, fixture, checks: [], screenshots: [], errors: [] };
@@ -95,6 +95,7 @@ try {
   assert.equal(report.errors.length,0);
 } catch (error) {
   report.failure = String(error);
+  try { report.failureProcessTree = processTree(); } catch (e) { report.processInspectionError = String(e); }
   console.error(error);
   try { const page = browser?.contexts()[0]?.pages()[0]; if (page) await screenshot(page,'99-failure'); } catch {}
   process.exitCode = 1;

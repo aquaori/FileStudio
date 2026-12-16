@@ -37,7 +37,7 @@ jobs:
         run: npm run build
       - name: Build locked Rust desktop host
         working-directory: ui/src-tauri
-        run: cargo +stable build --locked --release
+        run: cargo +stable build --locked --release --features custom-protocol
       - name: Real WebView2 desktop interaction smoke
         working-directory: ui
         run: node scripts/native-smoke.mjs
@@ -48,6 +48,7 @@ jobs:
           path: |
             ui/test-results/native/**/*.png
             ui/test-results/native/**/report.json
+            ui/test-results/native/**/startup.log
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         if: success()

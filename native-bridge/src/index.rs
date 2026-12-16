@@ -152,6 +152,10 @@ pub(crate) fn local_directory(p:&Path)->Result<PathBuf>{
         use std::os::windows::ffi::OsStrExt;
         use std::path::Prefix;
         #[link(name="kernel32")]extern "system"{fn GetDriveTypeW(root:*const u16)->u32;}
+        // A normal DOS path may use an 8.3 alias (including %TEMP% on
+        // hosted Windows runners). Validate both spellings physically and
+        // compare the actual file IDs rather than treating text as identity.
+        fn walk(p:&Path)->Result<PathBuf>{
         let plain=core::platform::shell_path(p);
         let mut parts=plain.components();
         let prefix=match parts.next(){Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_))=>p,
@@ -167,8 +171,14 @@ pub(crate) fn local_directory(p:&Path)->Result<PathBuf>{
             let m=fs::symlink_metadata(&current).map_err(err)?;
             if !permitted_metadata(&m)||!m.is_dir(){return Err("index directory has a link, offline or non-directory component".into());}
         }
+        Ok(current)
+        }
+        let current=walk(p)?;
+        let before=core::platform::identity(&current).map_err(err)?;
         let canonical=current.canonicalize().map_err(err)?;
-        if !under(&canonical,&current)||!under(&current,&canonical){
+        let resolved=walk(&canonical)?;
+        if core::platform::identity(&resolved).map_err(err)?!=before
+            ||core::platform::identity(&current).map_err(err)?!=before {
             return Err("index directory canonical identity changed".into());
         }
         Ok(canonical)
@@ -231,7 +241,8 @@ fn require_config(c:&Connection,id:i64)->Result<Config>{
 }
 fn scope(c:&Connection,raw:&str)->Result<Root>{
     let p=path(raw)?;
-    roots(c)?.into_iter().find(|r|under(Path::new(&r.path),&p)&&under(&p,Path::new(&r.path)))
+    let canonical=local_directory(&p).unwrap_or(p);
+    roots(c)?.into_iter().find(|r|under(Path::new(&r.path),&canonical)&&under(&canonical,Path::new(&r.path)))
         .ok_or_else(||"no authorized index scope at this path".into())
 }
 fn begin_cycle(c:&mut Connection,id:i64,reason:&str)->Result<()>{
@@ -606,8 +617,9 @@ impl Host{
         let job=self.begin()?;let lease=self.plugins.runtime().acquire(ID,"index-maintenance",Trigger::Foreground,&job.cancel,|_|Ok(())).map_err(err)?;
         let _guard=lock(&self.index_maintenance.writer)?;
         let Some(mut c)=db(&self.profile,false)?else{return Ok(json!(0));};
+        let selected=if let Some(path)=v["path"].as_str(){Some(scope(&c,path)?.id)}else{None};
         let tx=c.transaction().map_err(err)?;
-        let count=if let Some(path)=v["path"].as_str(){tx.execute("DELETE FROM roots WHERE path=?1",[path]).map_err(err)?}else{tx.execute("DELETE FROM roots",[]).map_err(err)?};
+        let count=if let Some(id)=selected{tx.execute("DELETE FROM roots WHERE id=?1",[id]).map_err(err)?}else{tx.execute("DELETE FROM roots",[]).map_err(err)?};
         lease.check_current().map_err(err)?;tx.commit().map_err(err)?;
         // Compact and purge deleted names from the app-owned database.
         c.execute_batch("VACUUM;").map_err(err)?;drop(c);drop(_guard);self.index_start()?;Ok(json!(count))

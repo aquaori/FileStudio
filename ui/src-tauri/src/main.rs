@@ -397,6 +397,15 @@ async fn plugin_batch_execute(token: u64, state: State<'_, Backend>) -> Result<T
 }
 
 fn main() {
+    if let Some(path)=std::env::var_os("FILESTUDIO_UI_STARTUP_LOG").map(PathBuf::from).filter(|p|p.is_absolute()){
+        let _=std::fs::write(&path,"main entered\n");
+        let previous=std::panic::take_hook();
+        std::panic::set_hook(Box::new(move|info|{
+            use std::io::Write;
+            if let Ok(mut f)=std::fs::OpenOptions::new().append(true).open(&path){let _=writeln!(f,"{info}");}
+            previous(info);
+        }));
+    }
     tauri::Builder::default().setup(|app| {
         let local = if let Some(dir) = std::env::var_os("FILESTUDIO_UI_DATA_DIR") {
             let dir = PathBuf::from(dir);

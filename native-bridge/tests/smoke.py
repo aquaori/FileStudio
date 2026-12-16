@@ -193,6 +193,21 @@ with tempfile.TemporaryDirectory(prefix="filestudio-native-abi-") as tmp:
             assert len(rows["entries"])==5
             assert work.result()["report"]["indexed"]==1500
         assert call(h,"index_clear",path=str(concurrent_root),confirmed=True)==1
+        long_root=base / "long named directory for DOS alias"
+        long_root.mkdir()
+        (long_root/"alias-marker.txt").write_text("name only")
+        short=C.create_unicode_buffer(32768)
+        fn=C.windll.kernel32.GetShortPathNameW
+        fn.argtypes=[C.c_wchar_p,C.c_wchar_p,C.c_uint32]
+        fn.restype=C.c_uint32
+        length=fn(str(long_root),short,len(short))
+        if 0<length<len(short) and short.value.casefold()!=str(long_root).casefold():
+            assert call(h,"index_build",path=short.value,confirmed=True)["report"]["indexed"]==1
+            assert len(call(h,"index_query",query="alias-marker")["rows"])==1
+            assert call(h,"index_clear",path=short.value,confirmed=True)==1
+            print("ABI PASS: actual DOS short-name root, canonical query and clear")
+        else:
+            print("ABI INFO: DOS short-name spelling not available on fixture volume")
         print("ABI PASS: browsing during index maintenance")
         print('ABI PASS: SQLite FTS literal Chinese search, scope exclusion, stale result revalidation and disabled gate')
         call(h, "plugin_enable", id="official.compare", enabled=True)
