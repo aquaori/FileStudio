@@ -239,3 +239,10 @@ impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     use file_studio::navigation::{CommandItem,match_commands};let items=[CommandItem{id:1,label:"New folder",keywords:"create 新建 文件夹"},CommandItem{id:2,label:"New file",keywords:"create 新建 文件"},CommandItem{id:3,label:"Recycle",keywords:"delete 删除"}];
     assert_eq!(match_commands(&items,"> folder")[0].id,1);assert_eq!(match_commands(&items,"删除")[0].id,3);assert_eq!(match_commands(&items,"new").len(),2);assert!(match_commands(&items,"unsupported").is_empty());
 }
+
+#[test]fn tab_group_transfer_preserves_state_and_pinned_tabs(){
+    use file_studio::session::Tabs;let t=Temp::new();let mut a=Tabs::new(&t.0).unwrap();a.current_mut().pinned=true;
+    a.duplicate();a.current_mut().pinned=false;a.current_mut().group=Some("工作".into());a.current_mut().state.filter="notes".into();
+    let b=Tabs::from_tab(a.current().clone());let bytes=b.encode().unwrap();let mut b=Tabs::decode(&bytes).unwrap();assert_eq!(b.current().group.as_deref(),Some(std::ffi::OsStr::new("工作")));assert_eq!(b.current().state.filter,"notes");
+    let removed=a.transfer_out(1).unwrap();assert!(a.current().pinned);assert!(a.transfer_out(0).is_err());b.insert_tab(removed).unwrap();b.current_mut().pinned=true;b.close_others();assert_eq!(b.tabs.len(),1);
+}

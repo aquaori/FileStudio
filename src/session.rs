@@ -18,9 +18,9 @@ impl Selection{
     pub fn invert(&mut self,visible:&[Entry]){self.set(visible.iter().filter(|e|!self.current.contains(&e.path)).map(|e|e.path.clone()).collect::<Vec<_>>());}
     pub fn by_extension(&mut self,visible:&[Entry],ext:&std::ffi::OsStr){self.set(visible.iter().filter(|e|e.path.extension()==Some(ext)).map(|e|e.path.clone()).collect::<Vec<_>>());}
 }
-#[derive(Debug,Clone)]pub struct Tab{pub nav:Navigator,pub selection:Selection,pub state:DirectoryState,pub title:Option<OsString>,pub pinned:bool,states:HashMap<PathBuf,DirectoryState>,order:VecDeque<PathBuf>}
+#[derive(Debug,Clone)]pub struct Tab{pub nav:Navigator,pub selection:Selection,pub state:DirectoryState,pub title:Option<OsString>,pub group:Option<OsString>,pub pinned:bool,states:HashMap<PathBuf,DirectoryState>,order:VecDeque<PathBuf>}
 impl Tab{
-    pub fn new(path:&Path)->io::Result<Self>{Ok(Self{nav:Navigator::new(path)?,selection:Selection::default(),state:DirectoryState::default(),title:None,pinned:false,states:HashMap::new(),order:VecDeque::new()})}
+    pub fn new(path:&Path)->io::Result<Self>{Ok(Self{nav:Navigator::new(path)?,selection:Selection::default(),state:DirectoryState::default(),title:None,group:None,pinned:false,states:HashMap::new(),order:VecDeque::new()})}
     pub fn change(&mut self,change:impl FnOnce(&mut Navigator)->io::Result<()>)->io::Result<()>{
         let mut nav=self.nav.clone();change(&mut nav)?;
         if self.nav.current()==nav.current(){self.nav=nav;return Ok(());}
@@ -35,6 +35,10 @@ impl Tab{
 #[derive(Debug,Clone)]pub struct Tabs{pub tabs:Vec<Tab>,pub active:usize,closed:VecDeque<Tab>}
 impl Tabs{
     pub fn new(path:&Path)->io::Result<Self>{Ok(Self{tabs:vec![Tab::new(path)?],active:0,closed:VecDeque::new()})}
+    pub fn from_tab(tab:Tab)->Self{Self{tabs:vec![tab],active:0,closed:VecDeque::new()}}
+    pub fn insert_tab(&mut self,tab:Tab)->io::Result<usize>{if self.tabs.len()>=64{return Err(super::invalid("tab limit"));}self.tabs.push(tab);self.active=self.tabs.len()-1;Ok(self.active)}
+    pub fn transfer_out(&mut self,index:usize)->io::Result<Tab>{if self.tabs.len()==1||index>=self.tabs.len(){return Err(super::invalid("cannot transfer last tab"));}let tab=self.tabs.remove(index);if self.active>index{self.active-=1;}else if self.active==index{self.active=index.min(self.tabs.len()-1);}Ok(tab)}
+    pub fn close_others(&mut self)->usize{let mut n=0;let mut i=self.tabs.len();while i>0{i-=1;if i!=self.active&&!self.tabs[i].pinned&&self.close(i,false).is_ok(){n+=1;}}n}
     pub fn current(&self)->&Tab{&self.tabs[self.active]}
     pub fn current_mut(&mut self)->&mut Tab{&mut self.tabs[self.active]}
     pub fn add(&mut self,path:&Path)->io::Result<usize>{self.tabs.push(Tab::new(path)?);self.active=self.tabs.len()-1;Ok(self.active)}
@@ -81,7 +85,7 @@ impl Encoder{
     }
     fn tab(&mut self,t:&Tab)->io::Result<()>{
         self.path(t.nav.current())?;self.paths(t.nav.back.iter().rev(),64)?;self.paths(t.nav.forward.iter().rev(),64)?;
-        self.flag(t.pinned);self.flag(t.title.is_some());if let Some(title)=&t.title{self.os(title)?;}
+        self.flag(t.pinned);self.flag(t.title.is_some());if let Some(title)=&t.title{self.os(title)?;}self.flag(t.group.is_some());if let Some(group)=&t.group{self.os(group)?;}
         let mut current=t.state.clone();current.selected=t.selection.current.clone();self.state(&current)?;
         let known=t.order.iter().rev().filter_map(|p|t.states.get(p).map(|s|(p,s))).take(64).collect::<Vec<_>>();
         self.u32(known.len())?;for (p,s) in known{self.path(p)?;self.state(s)?;}Ok(())
@@ -108,27 +112,27 @@ impl<'a>Decoder<'a>{
         let scroll=self.n(u32::MAX as usize)?;let selected=self.paths(512)?.into_iter().collect();
         Ok(DirectoryState{view,sort,descending,show_hidden,filter,scroll,selected})
     }
-    fn tab(&mut self)->io::Result<Tab>{
+    fn tab(&mut self,version:u8)->io::Result<Tab>{
         let current=self.path()?;let mut back=self.paths(64)?;back.reverse();let mut forward=self.paths(64)?;forward.reverse();
-        let pinned=self.flag()?;let title=if self.flag()?{Some(self.os()?)}else{None};let state=self.state()?;
+        let pinned=self.flag()?;let title=if self.flag()?{Some(self.os()?)}else{None};let group=if version>=2&&self.flag()?{Some(self.os()?)}else{None};let state=self.state()?;
         let mut selection=Selection::default();selection.set(state.selected.clone());
         let n=self.n(64)?;let mut states=HashMap::new();let mut order=VecDeque::new();
         for _ in 0..n{let p=self.path()?;let s=self.state()?;order.push_front(p.clone());states.insert(p,s);}
-        Ok(Tab{nav:Navigator{current,back,forward},selection,state,title,pinned,states,order})
+        Ok(Tab{nav:Navigator{current,back,forward},selection,state,title,group,pinned,states,order})
     }
 }
 impl Tabs{
     pub fn encode(&self)->io::Result<Vec<u8>>{
         if self.tabs.is_empty()||self.tabs.len()>64||self.active>=self.tabs.len(){return Err(super::invalid("invalid session tabs"));}
-        let mut e=Encoder(b"FSTAB\x01".to_vec());e.u32(self.active)?;e.u32(self.tabs.len())?;for t in &self.tabs{e.tab(t)?;}
+        let mut e=Encoder(b"FSTAB\x02".to_vec());e.u32(self.active)?;e.u32(self.tabs.len())?;for t in &self.tabs{e.tab(t)?;}
         let closed=self.closed.iter().rev().take(16).collect::<Vec<_>>();e.u32(closed.len())?;for t in closed{e.tab(t)?;}
         if e.0.len()>MAX_SESSION{return Err(super::invalid("session exceeds limit"));}Ok(e.0)
     }
     pub fn decode(data:&[u8])->io::Result<Self>{
-        if data.len()>MAX_SESSION||!data.starts_with(b"FSTAB\x01"){return Err(super::invalid("unknown or oversized session"));}
+        if data.len()>MAX_SESSION||!(data.starts_with(b"FSTAB\x01")||data.starts_with(b"FSTAB\x02")){return Err(super::invalid("unknown or oversized session"));}let version=data[5];
         let mut d=Decoder{data,at:6};let active=d.n(63)?;let n=d.n(64)?;if n==0||active>=n{return Err(super::invalid("invalid session active tab"));}
-        let tabs=(0..n).map(|_|d.tab()).collect::<io::Result<Vec<_>>>()?;let mut closed=VecDeque::new();
-        for _ in 0..d.n(16)?{closed.push_front(d.tab()?);}
+        let tabs=(0..n).map(|_|d.tab(version)).collect::<io::Result<Vec<_>>>()?;let mut closed=VecDeque::new();
+        for _ in 0..d.n(16)?{closed.push_front(d.tab(version)?);}
         if d.at!=data.len(){return Err(super::invalid("unexpected trailing session data"));}Ok(Self{tabs,active,closed})
     }
     pub fn load(path:&Path)->io::Result<Self>{
@@ -192,7 +196,7 @@ impl WindowSession{
         if e.0.len()>MAX_SESSION{return Err(super::invalid("window session exceeds limit"));}Ok(e.0)
     }
     pub fn decode(data:&[u8])->io::Result<Self>{
-        if data.starts_with(b"FSTAB\x01"){return Ok(Self{tabs:Tabs::decode(data)?,other:None,active_first:true,stacked:false,ratio:50});}
+        if data.starts_with(b"FSTAB\x01")||data.starts_with(b"FSTAB\x02"){return Ok(Self{tabs:Tabs::decode(data)?,other:None,active_first:true,stacked:false,ratio:50});}
         if data.len()>MAX_SESSION||!data.starts_with(b"FSWIN\x01"){return Err(super::invalid("invalid window session"));}
         let mut d=Decoder{data,at:6};let active_first=d.flag()?;let stacked=d.flag()?;let ratio=d.byte()?;let split=d.flag()?;
         if !(25..=75).contains(&ratio){return Err(super::invalid("invalid split ratio"));}

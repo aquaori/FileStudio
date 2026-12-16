@@ -20,7 +20,7 @@ mod win{
     const WM_COMMAND:u32=0x111;const WM_NOTIFY:u32=0x4e;const WM_SIZE:u32=5;const WM_CLOSE:u32=0x10;const WM_DESTROY:u32=2;
     const WM_TIMER:u32=0x113;const WM_KEYDOWN:u32=0x100;const WM_DROPFILES:u32=0x233;const WM_CONTEXTMENU:u32=0x7b;
     const LVM:u32=0x1000;const LV_SELECTED:u32=2;const LV_FOCUSED:u32=1;
-    const CMD_PALETTE:u16=194;const CMD_ONLY:u16=195;const CMD_RUN:u16=196;const CMD_CLOSE:u16=197;const CMD_QUERY:u16=198;const CMD_LIST:u16=199;const EDIT_PATH:u16=200;const BREADCRUMB:u16=210;const CHINESE:u16=220;const CHECKBOX_SELECT:u16=221;const SELECT_TYPE:u16=222;const OPEN_NEW_TAB:u16=223;const OPEN_OTHER:u16=224;const SPLIT_MORE:u16=190;const SPLIT_LESS:u16=191;const SPLIT_RESET:u16=192;const SPLIT_MAX:u16=193;const BACK:u16=101;const FORWARD:u16=102;const UP:u16=103;const REFRESH:u16=104;const GO:u16=105;
+    const CLOSE_OTHERS:u16=225;const GROUP_TAB:u16=226;const DUP_TAB:u16=227;const MOVE_PANE_TAB:u16=228;const MOVE_TAB_WINDOW:u16=229;const CMD_PALETTE:u16=194;const CMD_ONLY:u16=195;const CMD_RUN:u16=196;const CMD_CLOSE:u16=197;const CMD_QUERY:u16=198;const CMD_LIST:u16=199;const EDIT_PATH:u16=200;const BREADCRUMB:u16=210;const CHINESE:u16=220;const CHECKBOX_SELECT:u16=221;const SELECT_TYPE:u16=222;const OPEN_NEW_TAB:u16=223;const OPEN_OTHER:u16=224;const SPLIT_MORE:u16=190;const SPLIT_LESS:u16=191;const SPLIT_RESET:u16=192;const SPLIT_MAX:u16=193;const BACK:u16=101;const FORWARD:u16=102;const UP:u16=103;const REFRESH:u16=104;const GO:u16=105;
     const ADDRESS:u16=106;const FILTER:u16=107;const NAME:u16=108;const LOC:u16=109;const LIST:u16=110;const TAB:u16=111;
     const NEWTAB:u16=112;const CLOSETAB:u16=113;const RESTORETAB:u16=114;
     const NEWFILE:u16=120;const NEWDIR:u16=121;const RENAME:u16=122;const COPY:u16=123;const CUT:u16=124;const PASTE:u16=125;
@@ -28,7 +28,10 @@ mod win{
     const GROUP:u16=131;const UNDO:u16=132;const HISTORY:u16=133;const HIDDEN:u16=134;const RESTORESEL:u16=135;
     const SORT:u16=136;const VIEW:u16=137;const CANCEL:u16=138;const NEW_WINDOW:u16=139;
     const RECYCLE_BIN:u16=188;const RESTORE_RECYCLED:u16=189;const RECOVERY:u16=186;const CLEAR_HISTORY:u16=187;const VIEW_COLUMNS:u16=181;const VIEW_GALLERY:u16=182;const QUICK_LOOK:u16=183;const MILLER1:u16=184;const MILLER2:u16=185;const HOME:u16=163;const PIN_PLACE:u16=164;const UNPIN_PLACE:u16=165;const RECENT_TOGGLE:u16=166;const RECENT_CLEAR:u16=167;const START_HOME:u16=168;const START_CURRENT:u16=169;const START_LAST:u16=170;const SHAPE_EXPLORER:u16=171;const SHAPE_FINDER:u16=172;const SHAPE_STUDIO:u16=173;const PATH_MENU:u16=174;const SELECT_PATTERN:u16=175;const PATH_NAME:u16=176;const PATH_REL:u16=177;const VIEW_DETAILS:u16=178;const VIEW_LIST:u16=179;const VIEW_GRID:u16=180;const MORE:u16=158;const CONFIRM_NAME:u16=159;const CANCEL_NAME:u16=160;const PICK_OK:u16=161;const PICK_CANCEL:u16=162;const LIST2:u16=152;const SPLIT:u16=153;const TO_OTHER_COPY:u16=154;const TO_OTHER_MOVE:u16=155;const SWAP_PANES:u16=156;const SPLIT_ORIENTATION:u16=157;const REDO:u16=151;const SETTINGS:u16=140;const SAVE_SESSION:u16=141;const RESTORE_SESSION:u16=142;const CLEAR_SESSION:u16=143;const PIN_TAB:u16=144;const RENAME_TAB:u16=145;const TAB_LEFT:u16=146;const TAB_RIGHT:u16=147;const INVERT:u16=148;const SAME_EXT:u16=149;const OPEN_WITH:u16=150;
-    #[repr(C)]struct Point{x:i32,y:i32}
+    #[repr(C)]#[derive(Clone,Copy)]struct Point{x:i32,y:i32}
+    #[repr(C)]struct CopyData{tag:usize,size:u32,data:*const c_void}
+    #[repr(C)]struct TabHit{point:Point,flags:u32}
+    const TAB_TRANSFER:usize=0x46535442;
     #[repr(C)]struct Rect{left:i32,top:i32,right:i32,bottom:i32}
     #[repr(C)]struct Msg{hwnd:H,message:u32,wparam:W,lparam:L,time:u32,pt:Point,private:u32}
     #[repr(C)]struct WndClass{style:u32,proc:Option<extern "system" fn(H,u32,W,L)->L>,cls:i32,wnd:i32,instance:H,icon:H,cursor:H,background:H,menu:*const u16,name:*const u16}
@@ -46,6 +49,7 @@ mod win{
         fn DefWindowProcW(h:H,m:u32,w:W,l:L)->L;fn ShowWindow(h:H,n:i32)->i32;fn UpdateWindow(h:H)->i32;fn DestroyWindow(h:H)->i32;
         fn GetMessageW(m:*mut Msg,h:H,min:u32,max:u32)->i32;fn TranslateMessage(m:*const Msg)->i32;fn DispatchMessageW(m:*const Msg)->L;fn PostQuitMessage(code:i32);
         fn SendMessageW(h:H,m:u32,w:W,l:L)->L;fn SetWindowTextW(h:H,text:*const u16)->i32;fn GetWindowTextLengthW(h:H)->i32;fn GetWindowTextW(h:H,text:*mut u16,n:i32)->i32;
+        fn GetWindowRect(h:H,r:*mut Rect)->i32;fn ScreenToClient(h:H,p:*mut Point)->i32;fn SetCapture(h:H)->H;fn ReleaseCapture()->i32;fn WindowFromPoint(p:Point)->H;fn GetAncestor(h:H,flags:u32)->H;fn GetClassNameW(h:H,name:*mut u16,count:i32)->i32;fn SendMessageTimeoutW(h:H,m:u32,w:W,l:L,flags:u32,ms:u32,result:*mut usize)->L;
         fn MoveWindow(h:H,x:i32,y:i32,w:i32,ht:i32,repaint:i32)->i32;fn GetClientRect(h:H,r:*mut Rect)->i32;fn LoadCursorW(h:H,name:*const u16)->H;
         fn SetTimer(h:H,id:W,ms:u32,proc:usize)->W;fn KillTimer(h:H,id:W)->i32;fn GetKeyState(key:i32)->i16;fn SetFocus(h:H)->H;
         fn MessageBoxW(h:H,text:*const u16,title:*const u16,flags:u32)->i32;fn InvalidateRect(h:H,r:*const Rect,erase:i32)->i32;
@@ -143,7 +147,7 @@ mod win{
     struct App{
         hwnd:H,c:Controls,tabs:Tabs,locations:Vec<PathBuf>,entries:Rc<Vec<Entry>>,browser:Browser,worker:Worker,seq:u64,loaded:bool,loading:bool,
         history:History,cancel:Option<Cancel>,task_total:usize,task_failed:usize,task_error:Option<String>,filter_pending:bool,
-        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,split_ratio:u8,split_max:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,picker_saved_name:Option<OsString>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,journal:Option<core::tasks::journal::Journal>,recycle_mode:bool,recycle_items:Vec<core::platform::RecycleItem>,recycle_rx:Option<Receiver<io::Result<Vec<core::platform::RecycleItem>>>>,restore_rx:Option<Receiver<io::Result<PathBuf>>>,address_edit:bool,palette_open:bool,palette_only:bool,palette_pending:bool,palette_query:H,palette_list:H,palette_choices:Vec<PaletteChoice>,checkbox_select:bool,
+        clipboard_cut:Option<(u32,Vec<PathBuf>)>,task_cut:Option<(u32,Vec<PathBuf>)>,task_succeeded:Vec<PathBuf>,completion_feedback:Option<String>,session_path:Option<PathBuf>,persist_session:bool,other:Option<OtherPane>,spare_list:H,label_a:H,label_b:H,active_first:bool,split_stacked:bool,split_ratio:u8,split_max:bool,picker:Option<Picker>,picker_exit:i32,pending_name:Option<u16>,picker_saved_name:Option<OsString>,prefs:Preferences,prefs_path:Option<PathBuf>,home:bool,explicit_start:bool,miller:Vec<OtherPane>,miller_controls:[H;2],miller_labels:[H;2],preview_image:H,preview_label:H,preview_text:H,preview_bitmap:Option<super::win_preview::Bitmap>,preview_path:Option<PathBuf>,preview_worker:Option<super::win_preview::Worker>,preview_gen:u64,thumbnail_worker:Option<super::win_preview::Worker>,thumbnail_gen:u64,thumb_path:Option<PathBuf>,quick_look:bool,journal:Option<core::tasks::journal::Journal>,recycle_mode:bool,recycle_items:Vec<core::platform::RecycleItem>,recycle_rx:Option<Receiver<io::Result<Vec<core::platform::RecycleItem>>>>,restore_rx:Option<Receiver<io::Result<PathBuf>>>,address_edit:bool,palette_open:bool,palette_only:bool,palette_pending:bool,palette_query:H,palette_list:H,palette_choices:Vec<PaletteChoice>,checkbox_select:bool,tab_drag:Option<(usize,Point,bool)>,tab_transfer:Option<(usize,PathBuf,PathBuf,Instant)>,
     }
     #[derive(Clone)]enum PaletteChoice{Command(u16),Path(PathBuf)}
     const COMMANDS:&[core::navigation::CommandItem]=&[
@@ -225,7 +229,7 @@ mod win{
             let mut history=History::default();let mut unresolved=0usize;
             if let Some(j)=&journal{if let Ok(recovery)=j.load(){unresolved=recovery.pending.len()+recovery.unreadable;history.import_inspection_records(recovery.records);}}
             let worker=Worker::new(journal.clone());
-            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker,seq:0,loaded:false,loading:false,history,cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,split_ratio:50,split_max:false,picker,picker_exit:1,pending_name:None,picker_saved_name:None,prefs,prefs_path,home:false,explicit_start,miller:Vec::new(),miller_controls,miller_labels,preview_image,preview_label,preview_text,preview_bitmap:None,preview_path:None,preview_worker:None,preview_gen:0,thumbnail_worker:None,thumbnail_gen:0,thumb_path:None,quick_look:false,journal,recycle_mode:false,recycle_items:Vec::new(),recycle_rx:None,restore_rx:None,address_edit:false,palette_open:false,palette_only:false,palette_pending:false,palette_query,palette_list,palette_choices:Vec::new(),checkbox_select:false};
+            let mut app=Self{hwnd,c:Controls{tabs:tabs_control,address,filter,name,locations,list,status,buttons},tabs,locations:location_paths,entries:Rc::new(Vec::new()),browser:Browser::new(),worker,seq:0,loaded:false,loading:false,history,cancel:None,task_total:0,task_failed:0,task_error:None,filter_pending:false,clipboard_cut:None,task_cut:None,task_succeeded:Vec::new(),completion_feedback:None,session_path,persist_session,other:None,spare_list,label_a,label_b,active_first:true,split_stacked:false,split_ratio:50,split_max:false,picker,picker_exit:1,pending_name:None,picker_saved_name:None,prefs,prefs_path,home:false,explicit_start,miller:Vec::new(),miller_controls,miller_labels,preview_image,preview_label,preview_text,preview_bitmap:None,preview_path:None,preview_worker:None,preview_gen:0,thumbnail_worker:None,thumbnail_gen:0,thumb_path:None,quick_look:false,journal,recycle_mode:false,recycle_items:Vec::new(),recycle_rx:None,restore_rx:None,address_edit:false,palette_open:false,palette_only:false,palette_pending:false,palette_query,palette_list,palette_choices:Vec::new(),checkbox_select:false,tab_drag:None,tab_transfer:None};
             if let Some(p)=&app.picker{
                 set(app.button(PICK_OK),OsStr::new(p.label()));
                 if p.mode==PickerMode::Save{set(app.c.name,&p.default_name);}
@@ -242,7 +246,7 @@ mod win{
         fn error(&self,e:impl std::fmt::Display){self.status(&e.to_string());}
         fn save_preferences(&self)->io::Result<()>{if let Some(p)=&self.prefs_path{self.prefs.save(p)?;}Ok(())}
         fn apply_language(&self){
-            for &(id,h) in &self.c.buttons{if id>=BREADCRUMB&&id<BREADCRUMB+6{continue;}let value=text(h).to_string_lossy().into_owned();set(h,OsStr::new(tr(self.prefs.chinese,&value)));}
+            for &(id,h) in &self.c.buttons{if id>=BREADCRUMB&&id<BREADCRUMB+6{continue;}let value=text(h).to_string_lossy().into_owned();let en=match id{NEWDIR=>"New folder",NEWFILE=>"New file",COPY=>"Copy",CUT=>"Cut",PASTE=>"Paste",RENAME=>"Rename",DELETE=>"Recycle",VIEW=>"View",SPLIT=>"Split",MORE=>"More",OPEN=>"Open",PROPS=>"Properties",GO=>"Go",PATH_MENU=>"Path",EDIT_PATH=>"Edit",HOME=>"Home",CONFIRM_NAME=>"Confirm",CANCEL_NAME|PICK_CANCEL=>"Cancel",CMD_PALETTE=>"Search",CMD_RUN=>"Run",CMD_CLOSE=>"Cancel",RESTORE_RECYCLED=>"Restore selected",_=>&value};set(h,OsStr::new(tr(self.prefs.chinese,en)));}
             send(self.c.filter,0x1501,1,ws(tr(self.prefs.chinese,"Filter this folder")).as_ptr() as L);
             for list in [self.c.list,self.spare_list]{for (i,label) in [(0,"Name"),(1,"Type"),(2,"Size"),(3,"Modified")]{let mut label=ws(tr(self.prefs.chinese,label));let mut c:Column=unsafe{std::mem::zeroed()};c.mask=4;c.text=label.as_mut_ptr();send(list,LVM+96,i as W,&c as *const _ as L);}}
         }
@@ -437,7 +441,7 @@ mod win{
             send(self.c.tabs,0x1309,0,0);
             for (i,t) in self.tabs.tabs.iter().enumerate(){
                 let label=t.title.clone().unwrap_or_else(||t.nav.current().file_name().map(OsStr::to_owned).unwrap_or_else(||core::platform::shell_path(t.nav.current()).into_os_string()));
-                let mut label=ws(&format!("{}{}",if t.pinned{"• "}else{""},label.to_string_lossy()));
+                let mut label=ws(&format!("{}{}{}",if t.pinned{"• "}else{""},t.group.as_ref().map(|g|format!("[{}] ",g.to_string_lossy())).unwrap_or_default(),label.to_string_lossy()));
                 let item=TcItem{mask:1,state:0,state_mask:0,text:label.as_mut_ptr(),max:0,image:-1,param:0};
                 send(self.c.tabs,0x133e,i,&item as *const _ as L);
             }
@@ -445,7 +449,7 @@ mod win{
         }
         fn begin_name(&mut self,id:u16)->io::Result<()>{
             self.ready()?;
-            let initial=if id==RENAME{self.one()?.file_name().unwrap_or(OsStr::new("")).to_owned()}else{OsString::new()};
+            let initial=if id==RENAME{self.one()?.file_name().unwrap_or(OsStr::new("")).to_owned()}else if id==GROUP_TAB{self.tabs.current().group.clone().unwrap_or_default()}else if id==RENAME_TAB{self.tabs.current().title.clone().unwrap_or_default()}else{OsString::new()};
             if self.picker.as_ref().is_some_and(|p|p.mode==PickerMode::Save){self.picker_saved_name=Some(text(self.c.name));}self.pending_name=Some(id);set(self.c.name,&initial);self.layout();unsafe{SetFocus(self.c.name);};send(self.c.name,0xb1,0,-1);
             self.status(match id{NEWFILE=>"Enter a file name including its extension",NEWDIR=>"Enter a folder name",RENAME=>"Enter a new name",_=>"Enter a folder name for the selected items"});
             Ok(())
@@ -572,6 +576,7 @@ mod win{
         }
         fn switch(&mut self,index:usize)->io::Result<()>{self.capture();self.tabs.activate(index)?;self.loaded=false;self.browse(Nav::Refresh);Ok(())}
         fn command(&mut self,id:u16)->io::Result<()>{
+            if self.tab_transfer.is_some()&&matches!(id,TAB|NEWTAB|CLOSETAB|RESTORETAB|CLOSE_OTHERS|DUP_TAB|TAB_LEFT|TAB_RIGHT|MOVE_TAB_WINDOW|MOVE_PANE_TAB|SPLIT|SWAP_PANES){return Err(io::Error::other("Wait for tab transfer acknowledgement"));}
             if (BREADCRUMB..BREADCRUMB+6).contains(&id){let crumbs=core::navigation::crumbs(self.tabs.current().nav.current());let visible=crumbs.len().min(6);let mut r=Rect{left:0,top:0,right:0,bottom:0};unsafe{GetClientRect(self.hwnd,&mut r);}let width=r.right.max(560);let fw=if width>820{210}else{130};let address_w=width-(12+39*(if self.picker.is_some(){4}else{5})+47)-fw-62;let n=visible.min((address_w/55).max(1) as usize);if let Some(p)=crumbs.get(crumbs.len().saturating_sub(n)+(id-BREADCRUMB) as usize){self.browse(Nav::To(p.clone()));}return Ok(());}
             if self.recycle_mode&&!matches!(id,HOME|BACK|FORWARD|UP|REFRESH|GO|LOC|TAB|NEWTAB|CLOSETAB|RECYCLE_BIN|RESTORE_RECYCLED|PROPS|PATH_MENU){return Err(io::Error::other("Use Restore in the recycle view"));}
             if self.picker.is_some()&&!matches!(id,BACK|FORWARD|UP|REFRESH|GO|LOC|OPEN|NEWFILE|NEWDIR|VIEW|CONFIRM_NAME|CANCEL_NAME|PICK_OK|PICK_CANCEL|HIDDEN|SORT|PROPS|PATH_MENU|VIEW_DETAILS|VIEW_LIST|VIEW_GRID|EDIT_PATH){return Err(io::Error::other("action is unavailable in picker mode"));}
@@ -629,7 +634,7 @@ mod win{
                     self.thumb_path=None;self.render();
                 }
                 QUICK_LOOK=>{if self.other.is_some(){return Err(io::Error::other("Close split view for Quick Look"));}self.quick_look=!self.quick_look;self.preview_path=None;self.layout();self.preview_tick();}
-                CONFIRM_NAME=>{if let Some(action)=self.pending_name.take(){if text(self.c.name).is_empty(){self.pending_name=Some(action);return Err(io::Error::other("Name cannot be empty"));}let result=self.command(action);if result.is_err(){self.pending_name=Some(action);self.layout();return result;}let saved=self.picker_saved_name.take().unwrap_or_default();set(self.c.name,&saved);self.layout();}}
+                CONFIRM_NAME=>{if let Some(action)=self.pending_name.take(){if text(self.c.name).is_empty()&&!matches!(action,GROUP_TAB|RENAME_TAB){self.pending_name=Some(action);return Err(io::Error::other("Name cannot be empty"));}let result=self.command(action);if result.is_err(){self.pending_name=Some(action);self.layout();return result;}let saved=self.picker_saved_name.take().unwrap_or_default();set(self.c.name,&saved);self.layout();}}
                 CANCEL_NAME=>{self.pending_name=None;let saved=self.picker_saved_name.take().unwrap_or_default();set(self.c.name,&saved);self.layout();}
                 PICK_OK=>self.pick()?,
                 PICK_CANCEL=>{self.picker_exit=1;unsafe{DestroyWindow(self.hwnd);}},
@@ -641,7 +646,7 @@ mod win{
                     }
                     let mut p=Point{x:0,y:0};unsafe{GetCursorPos(&mut p);}
                     let cmd=unsafe{TrackPopupMenu(menu,0x100|2,p.x,p.y,0,self.hwnd,ptr::null())} as u16;
-                    unsafe{DestroyMenu(menu);}if cmd!=0{self.command(cmd)?;}
+                    unsafe{DestroyMenu(menu);}if cmd!=0{if matches!(cmd,RENAME_TAB|GROUP_TAB){self.begin_name(cmd)?;}else{self.command(cmd)?;}}
                 }
                 BACK=>self.browse(Nav::Back),FORWARD=>self.browse(Nav::Forward),UP=>self.browse(Nav::Up),REFRESH=>if self.recycle_mode{self.show_recycle();}else{self.browse(Nav::Refresh);},
                 GO=>{let p=PathBuf::from(text(self.c.address));self.browse(Nav::To(p));}
@@ -725,7 +730,7 @@ mod win{
                 }
                 SETTINGS=>{
                     let menu=unsafe{CreatePopupMenu()};if menu==0{return Err(io::Error::last_os_error());}
-                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab from name field"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension"),(SELECT_TYPE,"Select same type"),(CHECKBOX_SELECT,"Toggle selection checkboxes"),(CHINESE,"中文 / English"),(REDO,"Redo last operation"),(SWAP_PANES,"Swap panes"),(SPLIT_ORIENTATION,"Toggle split direction"),(SPLIT_MORE,"Increase first pane"),(SPLIT_LESS,"Decrease first pane"),(SPLIT_RESET,"Equal pane sizes"),(SPLIT_MAX,"Maximize / restore active pane"),(SHAPE_EXPLORER,"Explorer shape"),(SHAPE_FINDER,"Finder shape"),(SHAPE_STUDIO,"Studio shape"),(START_HOME,"Start at home"),(START_CURRENT,"Start at current folder"),(START_LAST,"Start at last session"),(RECENT_TOGGLE,if self.prefs.remember_recent{"Disable recent history"}else{"Enable recent history"}),(RECENT_CLEAR,"Clear recent history"),(CLEAR_HISTORY,"Clear completed operation history")]{
+                    for (id,label) in [(SAVE_SESSION,if self.persist_session{"Save session on exit (enabled)"}else{"Save session and restore on startup"}),(RESTORE_SESSION,"Restore saved session now"),(CLEAR_SESSION,"Clear saved session / disable persistence"),(PIN_TAB,"Toggle tab pin"),(RENAME_TAB,"Rename tab"),(GROUP_TAB,"Assign tab group"),(DUP_TAB,"Duplicate tab"),(CLOSE_OTHERS,"Close other unpinned tabs"),(MOVE_TAB_WINDOW,"Move tab to new window"),(MOVE_PANE_TAB,"Merge other pane into tabs"),(TAB_LEFT,"Move tab left"),(TAB_RIGHT,"Move tab right"),(INVERT,"Invert selection"),(SAME_EXT,"Select same extension"),(SELECT_TYPE,"Select same type"),(CHECKBOX_SELECT,"Toggle selection checkboxes"),(CHINESE,"中文 / English"),(REDO,"Redo last operation"),(SWAP_PANES,"Swap panes"),(SPLIT_ORIENTATION,"Toggle split direction"),(SPLIT_MORE,"Increase first pane"),(SPLIT_LESS,"Decrease first pane"),(SPLIT_RESET,"Equal pane sizes"),(SPLIT_MAX,"Maximize / restore active pane"),(SHAPE_EXPLORER,"Explorer shape"),(SHAPE_FINDER,"Finder shape"),(SHAPE_STUDIO,"Studio shape"),(START_HOME,"Start at home"),(START_CURRENT,"Start at current folder"),(START_LAST,"Start at last session"),(RECENT_TOGGLE,if self.prefs.remember_recent{"Disable recent history"}else{"Enable recent history"}),(RECENT_CLEAR,"Clear recent history"),(CLEAR_HISTORY,"Clear completed operation history")]{
                         unsafe{AppendMenuW(menu,0,id as W,ws(label).as_ptr());}
                     }
                     let mut p=Point{x:0,y:0};unsafe{GetCursorPos(&mut p);}
@@ -737,6 +742,11 @@ mod win{
                     let p=self.session_path.as_ref().ok_or_else(||io::Error::other("Settings path unavailable"))?;let saved=WindowSession::load(p)?;self.restore_layout(saved);self.browse(Nav::Refresh);}
                 CLEAR_SESSION=>{if let Some(p)=&self.session_path{match std::fs::remove_file(p){Ok(())=>(),Err(e) if e.kind()==io::ErrorKind::NotFound=>(),Err(e)=>return Err(e)}}
                     self.persist_session=false;self.status("Saved session cleared; new browsing history will not be persisted");}
+                CLOSE_OTHERS=>{self.capture();self.tabs.close_others();self.tab_labels();}
+                DUP_TAB=>{self.capture();self.tabs.duplicate();self.loaded=false;self.browse(Nav::Refresh);}
+                GROUP_TAB=>{let name=text(self.c.name);self.tabs.current_mut().group=if name.is_empty(){None}else{Some(name)};self.tab_labels();}
+                MOVE_TAB_WINDOW=>self.detach_tab(self.tabs.active)?,
+                MOVE_PANE_TAB=>{if let Some(o)=self.other.take(){self.spare_list=o.list;clear_list(o.list);unsafe{ShowWindow(o.list,0);}for t in o.tabs.tabs{if self.tabs.tabs.len()<64{self.tabs.tabs.push(t);}}self.active_first=true;self.split_max=false;self.tab_labels();self.layout();}}
                 PIN_TAB=>{let t=self.tabs.current_mut();t.pinned=!t.pinned;self.tab_labels();}
                 RENAME_TAB=>{let name=text(self.c.name);self.tabs.current_mut().title=if name.is_empty(){None}else{Some(name)};self.tab_labels();}
                 TAB_LEFT|TAB_RIGHT=>{let i=self.tabs.active;let j=if id==TAB_LEFT{i.saturating_sub(1)}else{(i+1).min(self.tabs.tabs.len()-1)};self.tabs.reorder(i,j)?;self.tab_labels();}
@@ -749,6 +759,11 @@ mod win{
         }
         fn sort_by(&mut self,sort:Sort){self.capture();let t=self.tabs.current_mut();t.state.descending=std::mem::discriminant(&t.state.sort)==std::mem::discriminant(&sort)&&!t.state.descending;t.state.sort=sort;core::sort_entries(Rc::make_mut(&mut self.entries).as_mut_slice(),sort,t.state.descending);self.render();}
         fn poll(&mut self){
+            if let Some((index,ack,marker,deadline))=self.tab_transfer.take(){
+                if ack.is_file(){let _=std::fs::remove_file(&ack);let _=std::fs::remove_file(&marker);self.finish_transfer(index);}
+                else if Instant::now()>=deadline{let _=std::fs::remove_file(&marker);self.status("Window did not acknowledge tab; source retained");}
+                else{self.tab_transfer=Some((index,ack,marker,deadline));}
+            }
             if self.palette_pending&&self.palette_open{self.palette_pending=false;self.refresh_palette();}
             if let Some(result)=self.recycle_rx.as_ref().and_then(|r|r.try_recv().ok()){self.recycle_rx=None;if self.recycle_mode{match result{Ok(items)=>{self.recycle_items=items;self.render_recycle();},Err(e)=>self.error(e)}}}
             if let Some(result)=self.restore_rx.as_ref().and_then(|r|r.try_recv().ok()){self.restore_rx=None;match result{Ok(p)=>{self.show_recycle();self.status(&format!("Restored {}",p.display()));},Err(e)=>self.error(e)}}
@@ -789,6 +804,72 @@ mod win{
             if msg(self.hwnd,"Copy dropped files",&format!("Copy {} item(s) into {}? Existing files will not be replaced.",paths.len(),dest.display()),0x24)!=6{return Ok(());}
             self.start(self.batch(Action::Copy,paths,Some(&dest),false)?)
         }
+        fn hit_tab(&self,screen:Point)->Option<usize>{
+            let mut p=screen;unsafe{ScreenToClient(self.c.tabs,&mut p);}
+            let mut hit=TabHit{point:p,flags:0};let index=send(self.c.tabs,0x130d,0,&mut hit as *mut _ as L);
+            (index>=0&&(index as usize)<self.tabs.tabs.len()).then_some(index as usize)
+        }
+        fn finish_transfer(&mut self,index:usize){
+            if self.tabs.tabs.len()>1&&index<self.tabs.tabs.len(){self.capture();let _=self.tabs.transfer_out(index);self.loaded=false;self.browse(Nav::Refresh);}
+            else{self.status("Tab opened in new window; last source tab retained");}
+        }
+        fn detach_tab(&mut self,index:usize)->io::Result<()>{
+            if self.tab_transfer.is_some(){return Err(io::Error::other("A tab transfer is pending"));}
+            self.capture();let tab=self.tabs.tabs.get(index).ok_or_else(||io::Error::other("Tab no longer exists"))?.clone();
+            let bytes=Tabs::from_tab(tab).encode()?;
+            // Browsing state only. No execution or filesystem mutation is decoded by the receiver.
+            // Use a bounded command argument instead of publishing a private session file.
+            if bytes.len()>12_000{return Err(io::Error::other("Tab state too large to transfer safely"));}
+            let hex=bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
+            let root=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("FileStudio").join("transfers");
+            std::fs::create_dir_all(&root)?;
+            let nonce=format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+            let ack=root.join(format!("{nonce}.ack"));let marker=root.join(format!("{nonce}.pending"));
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&marker)?;
+            if let Err(e)=std::process::Command::new(std::env::current_exe()?).arg("--tab-import").arg(hex).arg(&ack).spawn(){let _=std::fs::remove_file(&marker);return Err(e);}
+            self.tab_transfer=Some((index,ack,marker,Instant::now()+Duration::from_secs(10)));self.status("Waiting for new window to acknowledge tab…");Ok(())
+        }
+        fn mouse(&mut self,m:&Msg)->bool{
+            if self.picker.is_some()||self.tab_transfer.is_some(){return false;}
+            if m.message==0x201&&m.hwnd==self.c.tabs{self.tab_drag=self.hit_tab(m.pt).map(|i|(i,m.pt,false));return false;}
+            if m.message==0x200{
+                if let Some((i,start,drag))=self.tab_drag{
+                    if m.wparam&1==0{self.tab_drag=None;return false;}
+                    if drag||(start.x-m.pt.x).abs()+(start.y-m.pt.y).abs()>12{if !drag{self.capture();unsafe{SetCapture(self.c.tabs);}}self.tab_drag=Some((i,start,true));return true;}
+                }
+            }
+            if m.message==0x202{
+                if let Some((index,_,drag))=self.tab_drag.take(){if !drag{return false;}unsafe{ReleaseCapture();}
+                    if let Some(to)=self.hit_tab(m.pt){let _=self.tabs.reorder(index,to);self.tab_labels();return true;}
+                    if index>=self.tabs.tabs.len(){return true;}
+                    let mut rect=Rect{left:0,top:0,right:0,bottom:0};unsafe{GetWindowRect(self.hwnd,&mut rect);}
+                    let inside=m.pt.x>=rect.left&&m.pt.x<rect.right&&m.pt.y>=rect.top&&m.pt.y<rect.bottom;
+                    if inside{
+                        let side=m.pt.x-rect.left<90||rect.right-m.pt.x<90;
+                        let vertical=m.pt.y-rect.top<100||rect.bottom-m.pt.y<90;
+                        if side||vertical{
+                            let tab=self.tabs.tabs[index].clone();
+                            if self.other.is_none(){self.split_stacked=!side;if self.split().is_err(){return true;}}
+                            if let Some(o)=self.other.as_mut(){if o.tabs.insert_tab(tab).is_ok(){o.refresh();self.finish_transfer(index);self.layout();}}
+                        }return true;
+                    }
+                    let root=unsafe{GetAncestor(WindowFromPoint(m.pt),2)};
+                    let mut class=[0u16;128];let n=unsafe{GetClassNameW(root,class.as_mut_ptr(),class.len() as i32)};
+                    if root!=0&&root!=self.hwnd&&n>0&&String::from_utf16_lossy(&class[..n as usize])=="FileStudioCoreDesktop"{
+                        if let Ok(bytes)=Tabs::from_tab(self.tabs.tabs[index].clone()).encode(){
+                            if bytes.len()<=128*1024{
+                                let data=CopyData{tag:TAB_TRANSFER,size:bytes.len() as u32,data:bytes.as_ptr().cast()};let mut result=0usize;
+                                let ok=unsafe{SendMessageTimeoutW(root,0x4a,self.hwnd as W,&data as *const _ as L,0x2,1500,&mut result)};
+                                if ok!=0&&result==1{self.finish_transfer(index);}else{self.status("Target window did not acknowledge tab; source retained");}
+                            }
+                        }
+                    }else if let Err(e)=self.detach_tab(index){self.error(e);}
+                    return true;
+                }}
+            }
+            if m.message==0x215{self.tab_drag=None;}
+            false
+        }
         fn keyboard(&mut self,m:&Msg)->bool{
             if m.message!=WM_KEYDOWN{return false;}
             let key=m.wparam as u32;let focus=unsafe{GetFocus()};let list=focus==self.c.list;
@@ -819,6 +900,14 @@ mod win{
                 let v=w(&value);let n=(disp.item.text_max as usize-1).min(v.len()-1);ptr::copy_nonoverlapping(v.as_ptr(),disp.item.text,n);*disp.item.text.add(n)=0;
             }return 0;
         }}}
+        if m==0x4a&&b!=0{
+            let data=unsafe{&*(b as *const CopyData)};
+            if data.tag!=TAB_TRANSFER||data.size==0||data.size>128*1024||data.data.is_null(){return 0;}
+            let bytes=unsafe{std::slice::from_raw_parts(data.data.cast::<u8>(),data.size as usize)};
+            let Ok(tabs)=Tabs::decode(bytes)else{return 0;};if tabs.tabs.len()!=1{return 0;}
+            return APP.with(|a|{let Ok(mut a)=a.try_borrow_mut()else{return 0;};let Some(a)=a.as_mut()else{return 0;};if a.picker.is_some()||a.recycle_mode||a.tab_transfer.is_some(){return 0;}
+                a.capture();if a.tabs.insert_tab(tabs.current().clone()).is_err(){return 0;}a.loaded=false;a.browse(Nav::Refresh);1});
+        }
         if m==0x2b&&b!=0{let item=unsafe{&*(b as *const super::win_visual::DrawItem)};if super::win_visual::draw(item){return 1;}}
         if matches!(m,0x138|0x133|0x134|0x135){return super::win_visual::white_brush();}
         let handled=APP.with(|cell|{
@@ -963,6 +1052,13 @@ mod win{
     }
     pub fn run()->i32{
         let mut args=std::env::args_os().skip(1).collect::<Vec<_>>();
+        let imported=if args.first().is_some_and(|a|a=="--tab-import"){
+            if args.len()!=3{return 2;}let Some(hex)=args[1].to_str()else{return 2;};if hex.len()>24000||hex.len()%2!=0||!hex.bytes().all(|b|b.is_ascii_hexdigit()){return 2;}
+            let bytes=(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16)).collect::<Result<Vec<_>,_>>();let Ok(bytes)=bytes else{return 2;};let Ok(tabs)=Tabs::decode(&bytes)else{return 2;};if tabs.tabs.len()!=1{return 2;}
+            let ack=PathBuf::from(&args[2]);let root=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("FileStudio").join("transfers");
+            if ack.parent()!=Some(root.as_path())||ack.extension()!=Some(OsStr::new("ack"))||!ack.with_extension("pending").is_file(){return 2;}
+            args=vec![tabs.current().nav.current().as_os_str().to_owned()];Some((tabs,ack))
+        }else{None};
         let picker_test=args.first().is_some_and(|a|a=="--picker-smoke"||a=="--picker-cancel-smoke");
         let picker_cancel_test=args.first().is_some_and(|a|a=="--picker-cancel-smoke");if picker_test{args.remove(0);}
         let test=args.first().is_some_and(|a|a=="--self-test");
@@ -990,12 +1086,13 @@ mod win{
         if picker_test&&!picking{return 2;}
         let app=match App::new(hwnd,&start,test||capture||picker_test,picker,explicit_start){Ok(x)=>x,Err(e)=>{trace(&format!("App::new: {e}"));if !test&&!capture{msg(hwnd,"File Studio",&e.to_string(),0x10);}return 5;}};
         APP.with(|a|*a.borrow_mut()=Some(app));
+        if let Some((tabs,ack))=imported{APP.with(|a|{let mut a=a.borrow_mut();let a=a.as_mut().unwrap();a.tabs=tabs;a.loaded=false;a.browse(Nav::Refresh);});if std::fs::OpenOptions::new().write(true).create_new(true).open(ack).is_err(){return 11;}}
         trace("controls and workers initialized");
         if picker_test{return picker_smoke(picker_cancel_test);}
         if test{let ok=self_test(hwnd,&start);trace(if ok{"GUI smoke passed"}else{"GUI smoke failed"});return if ok{0}else{6};}
         if let Some(dir)=capture_dir.as_ref(){return match capture_scenarios(hwnd,&start,dir){Ok(())=>{trace("capture passed");0},Err(e)=>{trace(&format!("capture failed: {e}"));8}};}
         unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);let mut m:Msg=std::mem::zeroed();loop{let r=GetMessageW(&mut m,0,0,0);if r<=0{return if r<0{7}else if picking{APP.with(|a|a.borrow().as_ref().map_or(1,|a|a.picker_exit))}else{m.wparam as i32};}
-            let handled=APP.with(|a|a.try_borrow_mut().ok().and_then(|mut x|x.as_mut().map(|x|x.keyboard(&m))).unwrap_or(false));
+            let handled=APP.with(|a|a.try_borrow_mut().ok().and_then(|mut x|x.as_mut().map(|x|x.mouse(&m)||x.keyboard(&m))).unwrap_or(false));
             if !handled&&IsDialogMessageW(hwnd,&mut m)==0{TranslateMessage(&m);DispatchMessageW(&m);}
         }}
     }
